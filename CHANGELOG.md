@@ -6,6 +6,14 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 
 ## [Unreleased]
 
+### Fixed
+
+- The profile editor's "Detect local VM" tooltip now names Vagrant alongside Colima and Lima, matching what detection finds
+
+### Changed
+
+- Documentation refreshed for 0.9.2 behaviour: release status and Trusted CAs / Local Runtime locations in the README, the `profiles.yaml.pre-local-dns.bak` backup name in the compatibility guide, and the implementation status
+
 ## [0.9.2] - 2026-11-25
 
 ### Fixed
