@@ -470,7 +470,7 @@ export default function ProfileEditor({ initial, onClose, onSaved, onDeleteReque
                   className="secondary-button compact-btn"
                   onClick={handleDetectLocal}
                   disabled={detectingLocal}
-                  title="Detect local VMs (Colima, Lima)"
+                  title="Detect local VMs (Colima, Lima, Vagrant)"
                 >
                   {detectingLocal ? <RefreshCw size={13} className="spin" /> : <Search size={13} />}
                   {detectingLocal ? 'Detecting…' : 'Detect local VM'}
