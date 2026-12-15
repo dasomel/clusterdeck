@@ -12,6 +12,7 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 
 ### Changed
 
+- Dependencies refreshed within the 14-day cooling window: Tauri 2.13.0 (`tauri-build` 2.8.0, wry 0.58, tao 0.38) with `@tauri-apps/api`/`@tauri-apps/cli` ~2.13.0, hickory-proto 0.26.4, sha2 0.11.3 and other minor/patch `Cargo.lock` updates
 - Documentation refreshed for 0.9.2 behaviour: release status and Trusted CAs / Local Runtime locations in the README, the `profiles.yaml.pre-local-dns.bak` backup name in the compatibility guide, and the implementation status
 
 ## [0.9.2] - 2026-11-25
