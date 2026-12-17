@@ -13,7 +13,7 @@ final class BusyTracker {
     func isBusy(_ key: String) -> Bool { busyKeys.contains(key) }
     var isAnyBusy: Bool { !busyKeys.isEmpty }
 
-    func run<T>(_ key: String, _ body: () async throws -> T) async rethrows -> T {
+    func run<T>(_ key: String, _ body: @MainActor () async throws -> T) async rethrows -> T {
         counts[key, default: 0] += 1
         busyKeys.insert(key)
         defer {
