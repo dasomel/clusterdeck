@@ -24,16 +24,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 11.22.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
@@ -43,27 +33,19 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: src-tauri
-
-      # A lockfile will be required once dependency versions are stabilized.
-      # Until then, allow the bootstrap workflow to resolve the initial graph.
-      - name: Install frontend dependencies
-        run: pnpm install --no-frozen-lockfile
+          workspaces: .
 
       - name: Check formatting
-        working-directory: src-tauri
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        working-directory: src-tauri
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Rust tests
-        working-directory: src-tauri
-        run: cargo test --all-targets --all-features
+        run: cargo test --workspace --all-targets --all-features
 
-      - name: Frontend build
-        run: pnpm build
+      - name: Swift tests
+        run: make swift-test
 
-      - name: Tauri build configuration check
-        run: pnpm tauri info
+      - name: Build ClusterDeck.app
+        run: make build

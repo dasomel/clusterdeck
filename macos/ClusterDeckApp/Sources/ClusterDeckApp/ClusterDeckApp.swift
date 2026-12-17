@@ -1,0 +1,66 @@
+import AppKit
+import SwiftUI
+
+/// Runs the core lifecycle: `startup()` at launch; `shutdown()` before the process exits so SSH tunnels
+/// are stopped (ADR-0009). Termination is deferred until shutdown completes.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { await CoreLifecycle.startup() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task { @MainActor in
+            await CoreLifecycle.shutdown()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+struct ClusterDeckMain: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var stores = AppStores()
+
+    var body: some Scene {
+        WindowGroup("ClusterDeck", id: "main") {
+            MainWindow()
+                .clusterDeckEnvironment(stores)
+                .frame(minWidth: 960, minHeight: 620)
+                .task {
+                    await stores.profiles.reload()
+                    await stores.inventory.refresh()
+                    await stores.updates.checkSilently()
+                }
+        }
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button(stores.updates.menuTitle) { Task { await stores.updates.checkInteractively() } }
+            }
+            CommandGroup(replacing: .newItem) {}
+            CommandMenu("Go") {
+                ForEach(Array(AppSection.allCases.enumerated()), id: \.element) { idx, s in
+                    Button(s.label) { stores.section.setSection(s) }
+                        .keyboardShortcut(s == .settings ? KeyEquivalent(",") : KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
+                }
+                Divider()
+                Button("Refresh") {
+                    stores.status.clearStatus()
+                    Task {
+                        await stores.profiles.reload()
+                        await stores.inventory.refresh()
+                    }
+                    stores.section.requestRefresh()
+                }
+                .keyboardShortcut("r", modifiers: .command)
+            }
+        }
+
+        MenuBarExtra("ClusterDeck", systemImage: "shippingbox") {
+            MenuBarView()
+                .clusterDeckEnvironment(stores)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}

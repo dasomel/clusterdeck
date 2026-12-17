@@ -75,7 +75,7 @@ ClusterDeck designs state to be backward-tolerable, but downgrades below schema 
 ## 3. Code Signing & Gatekeeper Policy
 
 ### 3.1 Current Status (0.6.1)
-- ClusterDeck is currently built with **ad-hoc code signing** (`signingIdentity: "-"` in `tauri.conf.json`).
+- ClusterDeck is currently built with **ad-hoc code signing** (`codesign --sign -` in `scripts/build-app.sh`).
 - Because ClusterDeck is distributed as an open-source tool without an active Apple Developer ID certificate:
   1. macOS Gatekeeper may flag the `.app` or `.dmg` on first download ("unidentified developer").
   2. Users must clear the quarantine attribute after copying to `/Applications`:

@@ -1,0 +1,406 @@
+// Port of src/hooks/useClusterSession.ts plus the cluster-scoped parts of src/hooks/useEndpoints.ts
+// (hosts status, CA trust, DNS/hosts sync, conflict resolver) and the kubeconfig merge of ClusterDetail.tsx.
+//
+// Passwords (`sshPassword`, `bootstrapPassword`) live only in memory: they are passed as arguments to the
+// core, cleared after every attempt, and never logged or persisted (AGENTS.md).
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class ClusterSession {
+    // MARK: session state
+    var lastResult: SessionResult?
+    var status: VerificationResult?
+    var connecting = false
+    var testing = false
+    var merging = false
+    var sshPassword = ""
+    var bootstrapPassword = ""
+
+    // MARK: endpoints / hosts / DNS
+    var hostsStatus: HostsFileStatus?
+    var discoveringEndpoints = false
+    var syncingHosts = false
+    var clearingHosts = false
+    var dnsConflicts: [DnsConflict] = []
+    var dnsSkipped: [DnsSkippedHost] = []
+    var dnsStatus: LocalDnsStatus?
+    var approvingZone: String?
+    var scanWarning: String?
+
+    // MARK: CA trust
+    var caViews: [DiscoveredCaView] = []
+    var caActionBusy = false
+    var caRemoveBusy = false
+
+    // MARK: hosts conflict resolver
+    var conflictGroups: ConflictGroups?
+    var resolvingConflicts = false
+    var resolveError: String?
+
+    private(set) var profile: Profile?
+
+    @ObservationIgnored private var api: ClusterDeckAPI
+    @ObservationIgnored private var banner: StatusStore?
+    @ObservationIgnored private var profilesStore: ProfilesStore?
+
+    init(api: ClusterDeckAPI = .live, banner: StatusStore? = nil, profiles: ProfilesStore? = nil) {
+        self.api = api
+        self.banner = banner
+        self.profilesStore = profiles
+    }
+
+    /// Wires the shared environment objects (the view owns the session before the environment is read).
+    func bind(api: ClusterDeckAPI, banner: StatusStore, profiles: ProfilesStore) {
+        self.api = api
+        self.banner = banner
+        self.profilesStore = profiles
+    }
+
+    // MARK: derived
+
+    var busy: Bool { connecting || testing }
+
+    var needsSshPassword: Bool { profile?.hosts.contains { $0.auth == .password } ?? false }
+
+    static func errorText(_ error: Error) -> String {
+        (error as? APIError)?.userMessage ?? error.localizedDescription
+    }
+
+    private func push(_ type: StatusMessage.Kind, _ title: String, _ details: [String]? = nil) {
+        banner?.pushStatus(type, title, details)
+    }
+
+    private func push(_ content: StatusMessageContent) { push(content.type, content.title, content.details) }
+
+    // MARK: profile lifecycle
+
+    /// Port of the `[profile?.id]` effects: a different id resets all ephemeral state; the same id only
+    /// swaps in the edited profile.
+    func setProfile(_ new: Profile?) {
+        let changed = new?.id != profile?.id
+        profile = new
+        guard changed else { return }
+        lastResult = nil
+        status = nil
+        sshPassword = ""
+        bootstrapPassword = ""
+        hostsStatus = nil
+        caViews = []
+        dnsConflicts = []
+        dnsSkipped = []
+        conflictGroups = nil
+        resolveError = nil
+        scanWarning = nil
+    }
+
+    /// Initial loads for the selected profile (status, /etc/hosts state, DNS status).
+    func load() async {
+        await refreshStatus()
+        await loadHostsStatus()
+        if profile?.hostMapping == .localDns { await loadDnsStatus() } else { dnsStatus = nil }
+    }
+
+    func refreshStatus() async {
+        guard let profile else { status = nil; return }
+        do { status = try await api.getProfileStatus(profile.id) } catch { status = nil }
+    }
+
+    func loadHostsStatus() async {
+        guard let id = profile?.id else { hostsStatus = nil; return }
+        do { hostsStatus = try await api.getHostsFileStatus(id) } catch { hostsStatus = nil }
+    }
+
+    func loadDnsStatus() async {
+        do { dnsStatus = try await api.localDnsStatus() } catch { dnsStatus = nil }
+    }
+
+    /// Re-discovers CA views for the last known endpoints (trust changed elsewhere, e.g. Kubeconfig manager).
+    func refreshCaViews() async {
+        guard let profile else { return }
+        do { caViews = try await api.discoverClusterCas(profile.id, lastResult?.endpoints ?? []) } catch { caViews = [] }
+    }
+
+    // MARK: connect / test
+
+    func connect() async {
+        guard let profile, !busy else { return }
+        connecting = true
+        // Snapshot then clear right away so the secrets never outlive the attempt (also on early exit).
+        let bootstrap = bootstrapPassword.isEmpty ? nil : bootstrapPassword
+        let ssh = sshPassword.isEmpty ? nil : sshPassword
+        defer {
+            connecting = false
+            bootstrapPassword = ""
+            sshPassword = ""
+        }
+        do {
+            let result = try await api.connectProfile(profile.id, bootstrap, ssh)
+            lastResult = SessionResult(result)
+            await loadHostsStatus()
+            do {
+                caViews = try await api.discoverClusterCas(profile.id, result.endpoints)
+            } catch {
+                caViews = []
+            }
+            push(Messages.connect(result, profile))
+            await refreshStatus()
+        } catch {
+            push(.error, "Connect & Sync error", [Self.errorText(error)])
+        }
+    }
+
+    func testConnection() async {
+        guard let profile, !busy else { return }
+        testing = true
+        let ssh = sshPassword.isEmpty ? nil : sshPassword
+        defer {
+            testing = false
+            sshPassword = ""
+        }
+        do {
+            let hosts = try await api.probeProfileHosts(profile.id, ssh)
+            // Probe-only: keep whatever verification an earlier Connect measured, else nil (rail uses persisted status).
+            var next = lastResult ?? SessionResult()
+            next.hosts = hosts
+            lastResult = next
+            push(Messages.test(hosts, profile))
+        } catch {
+            push(.error, "Test Connection error", [Self.errorText(error)])
+        }
+    }
+
+    // MARK: kubeconfig
+
+    func mergeKubeconfig() async {
+        guard let profile else { return }
+        merging = true
+        defer { merging = false }
+        do {
+            let res = try await api.mergeKubeconfigToSystem(profile.id, true)
+            var details = [res.message]
+            if let path = res.backup?.backupPath { details.append("Safety backup created: \(path)") }
+            push(.success, "Added to ~/.kube/config", details)
+            if let updated = try await api.getProfileStatus(profile.id) {
+                if var prev = lastResult {
+                    prev.verification = updated
+                    lastResult = prev
+                } else {
+                    lastResult = SessionResult(
+                        hosts: profile.hosts.map { HostStageResult(host: $0.name, reachable: false, detail: "") },
+                        verification: updated)
+                }
+            }
+            await refreshStatus()
+        } catch {
+            push(.error, "Merge to ~/.kube/config failed", [Self.errorText(error)])
+        }
+    }
+
+    // MARK: endpoints
+
+    func discoverEndpoints() async {
+        guard let profile else { return }
+        discoveringEndpoints = true
+        defer { discoveringEndpoints = false }
+        do {
+            let res = try await api.discoverClusterEndpoints(profile.id)
+            let eps = res.endpoints
+            scanWarning = res.warning
+            var next = lastResult ?? SessionResult()
+            next.endpoints = eps
+            next.errors = res.warning.map { [$0] } ?? []
+            lastResult = next
+            do { caViews = try await api.discoverClusterCas(profile.id, eps) } catch { caViews = [] }
+            if let warning = res.warning {
+                push(.warning, "Endpoint Discovery Warning", [
+                    "Found \(eps.count) external cluster endpoint(s), discovery or cache update was incomplete: \(warning)",
+                ])
+            } else {
+                push(.success, "Endpoints Discovered", ["Found \(eps.count) external cluster endpoint(s) (APISIX, Ingress, Gateways)"])
+            }
+        } catch {
+            scanWarning = nil
+            push(.error, "Endpoint Discovery failed", [Self.errorText(error)])
+        }
+    }
+
+    func syncHosts() async {
+        guard let profile else { return }
+        syncingHosts = true
+        defer { syncingHosts = false }
+        do {
+            let res = try await api.syncHostsFile(profile.id)
+            if var prev = lastResult { prev.endpoints = res.endpoints; lastResult = prev }
+            await loadHostsStatus()
+            dnsConflicts = res.dnsConflicts ?? []
+            dnsSkipped = res.skippedHosts ?? []
+            await loadDnsStatus()
+            if profile.hostMapping == .localDns {
+                let skipped = res.skippedHosts ?? []
+                let outside = skipped.filter { $0.reasonKind == .outsideZones }.count
+                let approved = Set(profile.approvedDnsZones.map { $0.lowercased() })
+                var seen = Set<String>()
+                let zones = skipped.flatMap(\.suggestedZones).filter { seen.insert($0).inserted && !approved.contains($0.lowercased()) }
+                var details = [res.message]
+                if outside > 0 && !zones.isEmpty {
+                    details.append("\(outside) endpoint\(outside == 1 ? " is" : "s are") not served: approve \(zones.joined(separator: ", ")) to publish \(outside == 1 ? "it" : "them").")
+                }
+                let isWarning = !res.success || res.warning != nil
+                push(isWarning ? .warning : .success, "Local DNS Synced", details)
+            } else {
+                push(.success, "Hosts File Synced", [res.message])
+            }
+            let groups = HostsConflicts.groupBlocking(res.conflicts, currentProfileId: profile.id)
+            if HostsConflicts.hasBlocking(groups) { conflictGroups = groups }
+        } catch {
+            await loadDnsStatus()
+            push(.error, "Sync Hosts failed", [Self.errorText(error)])
+        }
+    }
+
+    func clearHosts() async {
+        guard let profile else { return }
+        clearingHosts = true
+        defer { clearingHosts = false }
+        do {
+            let res = try await api.removeHostsFile(profile.id)
+            await loadHostsStatus()
+            if profile.hostMapping == .localDns {
+                dnsConflicts = []
+                dnsSkipped = []
+                await loadDnsStatus()
+                push(.success, "Removed from local DNS", [res.message])
+            } else {
+                push(.success, "Cleared from /etc/hosts", [res.message])
+            }
+        } catch {
+            push(.error, profile.hostMapping == .localDns ? "Remove from local DNS failed" : "Clear /etc/hosts failed", [Self.errorText(error)])
+        }
+    }
+
+    func approveZone(_ zone: String) async {
+        guard let profile else { return }
+        approvingZone = zone
+        defer { approvingZone = nil }
+        do {
+            let view = try await api.approveDnsZone(profile.id, zone)
+            dnsConflicts = view.conflicts
+            dnsSkipped = view.skippedHosts
+            await loadDnsStatus()
+            await profilesStore?.reload()
+            if view.cancelled {
+                push(.warning, "Zone Approval Incomplete", ["Admin approval was cancelled. \(zone) was added to approved zones, but local DNS was not updated."])
+            } else if !view.conflicts.isEmpty {
+                push(.warning, "DNS Zone Approved with Conflicts", ["\(zone) was approved, but DNS conflicts need resolution: \(view.conflicts.map(\.zone).joined(separator: ", "))."])
+            } else if let scanWarning {
+                push(.warning, "DNS Zone Approved with Warning", ["\(zone) approved, but the last scan was incomplete (\(scanWarning)); press Scan or Sync."])
+            } else if (view.zoneRecords?[zone] ?? 0) > 0 {
+                push(.success, "DNS Zone Approved", ["\(zone) is now served by local DNS for \(profile.name)."])
+            } else {
+                push(.warning, "DNS Zone Approved", ["\(zone) approved, but no endpoints are cached yet; press Scan or Sync."])
+            }
+        } catch {
+            push(.error, "Approve zone failed", [Self.errorText(error)])
+        }
+    }
+
+    // MARK: conflict resolver
+
+    func openConflictResolver() {
+        guard let profile else { return }
+        let groups = HostsConflicts.groupBlocking(hostsStatus?.conflicts ?? [], currentProfileId: profile.id)
+        if HostsConflicts.hasBlocking(groups) { conflictGroups = groups }
+    }
+
+    func closeConflictResolver() {
+        conflictGroups = nil
+        resolveError = nil
+    }
+
+    /// Sequential on purpose: each removal shows its own admin prompt, and the first failure stops the rest.
+    func resolveConflicts() async {
+        guard let profile, let groups = conflictGroups else { return }
+        resolveError = nil
+        resolvingConflicts = true
+        var removed: [String] = []
+        do {
+            for owner in groups.owners {
+                let ownerId = owner.ownerId
+                if ownerId == profile.id || !HostsConflicts.isSafeProfileId(ownerId) { continue }
+                _ = try await api.removeHostsFile(ownerId)
+                removed.append(ownerId)
+                // Drop it right away so a retry after a later failure never re-removes it.
+                conflictGroups?.owners.removeAll { $0.ownerId == ownerId }
+            }
+            conflictGroups = nil
+            resolveError = nil
+            push(.success, "Removed conflicting /etc/hosts blocks", [
+                removed.isEmpty ? "Nothing to remove." : "Removed ClusterDeck blocks for: \(removed.joined(separator: ", "))",
+            ])
+        } catch {
+            let text = Self.errorText(error)
+            resolveError = text
+            push(.error, "Remove conflicting block failed", (removed.isEmpty ? [] : ["Already removed: \(removed.joined(separator: ", "))"]) + [text])
+        }
+        await loadHostsStatus()
+        resolvingConflicts = false
+    }
+
+    // MARK: CA trust
+
+    func trustCa(_ target: DiscoveredCaView) async {
+        guard let profile else { return }
+        caActionBusy = true
+        defer { caActionBusy = false }
+        do {
+            if target.status == .rotated {
+                _ = try await api.replaceCa(profile.id, target.secretRef)
+            } else {
+                _ = try await api.trustCa(profile.id, target.secretRef)
+            }
+            let name = target.subjectCn.isEmpty ? target.secretRef : target.subjectCn
+            push(.success, target.status == .rotated ? "CA Trust Updated" : "CA Trusted", [
+                "\(name) is now trusted for \(target.sourceHosts.count) host(s). Safari/Chrome will stop warning on them.",
+            ])
+            await refreshCaViews()
+        } catch {
+            push(.error, "CA Trust failed", [Self.errorText(error)])
+        }
+    }
+
+    func removeCa(_ target: DiscoveredCaView) async {
+        guard let profile else { return }
+        caRemoveBusy = true
+        defer { caRemoveBusy = false }
+        do {
+            try await api.removeCa(profile.id, target.secretRef)
+            let name = target.subjectCn.isEmpty ? target.secretRef : target.subjectCn
+            push(.success, "CA Trust Removed", [
+                "\(name) is no longer trusted locally. You can re-trust it later if the cluster is rebuilt with a new CA.",
+            ])
+            await refreshCaViews()
+        } catch {
+            push(.error, "CA Remove failed", [Self.errorText(error)])
+        }
+    }
+
+    // MARK: open
+
+    func openSshSession(_ hostName: String) async {
+        guard let profile else { return }
+        do {
+            if let note = try await api.openSshSession(profile.id, hostName) { push(.warning, note) }
+        } catch {
+            push(.error, "Failed to open SSH session", [Self.errorText(error)])
+        }
+    }
+
+    func openUrl(_ url: String) async {
+        do {
+            if let note = try await api.openUrlInBrowser(url) { push(.warning, note) }
+        } catch {
+            push(.error, "Failed to open browser", [Self.errorText(error)])
+        }
+    }
+}

@@ -75,7 +75,7 @@ ClusterDeck의 모든 런타임 상태 파일은 오직 `~/.clusterdeck/` 아래
 ## 3. 코드 서명 및 배포 정책 (Code Signing & Distribution Policy)
 
 ### 3.1 현재 상태 (0.6.1)
-- ClusterDeck은 현재 **ad-hoc 코드 서명**(`tauri.conf.json`의 `signingIdentity: "-"`)으로 빌드됩니다.
+- ClusterDeck은 현재 **ad-hoc 코드 서명**(`scripts/build-app.sh`의 `codesign --sign -`)으로 빌드됩니다.
 - 현재 Apple Developer ID 인증서 없이 오픈 소스로 배포되므로:
   1. 최초 다운로드 후 실행 시 macOS Gatekeeper 경고("확인되지 않은 개발자")가 발생할 수 있습니다.
   2. 사용자는 `/Applications`에 복사한 후 격리(quarantine) 속성을 해제해야 합니다:

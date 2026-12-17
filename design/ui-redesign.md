@@ -1,3 +1,5 @@
+> **Historical (pre-ADR-0016).** This spec describes the React/Tauri UI that was replaced by the SwiftUI shell. Component and file names below refer to the removed `src/` tree; the SwiftUI equivalents live under `macos/ClusterDeckApp/Sources/ClusterDeckApp/`.
+
 # ClusterDeck UI redesign spec (lane B)
 
 Status: spec only. Inputs: `.omc/plans/infradeck-merge.md` (D1-D10, frozen IPC), `AGENTS.md`, `DESIGN.md`, `src/styles.css`, `src/App.tsx` (1200 lines), `src/components/*`, `src/api/tauri.ts`, InfraDeck `public/app.js` + README.

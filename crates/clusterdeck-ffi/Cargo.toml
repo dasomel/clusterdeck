@@ -1,0 +1,26 @@
+[package]
+name = "clusterdeck-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UniFFI bindings exposing the ClusterDeck core to the SwiftUI shell"
+
+[lib]
+name = "clusterdeck_ffi"
+crate-type = ["staticlib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+clusterdeck-core = { path = "../clusterdeck-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+uniffi = { version = "0.33", features = ["tokio"] }
+tokio = { version = "1.38", features = ["rt-multi-thread", "macros"] }

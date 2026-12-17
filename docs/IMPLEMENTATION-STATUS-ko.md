@@ -6,7 +6,7 @@ Last verified: 2026-12-11 against the default branch (`993c07a`) after release 0
 
 ## 구현됨
 
-- React/TypeScript UI와 Rust가 process/filesystem/network-sensitive operation을 소유하는 macOS-first Tauri 2 desktop application foundation.
+- Rust가 process/filesystem/network-sensitive operation을 소유하고 SwiftUI shell(`crates/clusterdeck-core`, UniFFI 경계 `crates/clusterdeck-ffi`, ADR-0016)을 사용하는 macOS-first 네이티브 desktop application.
 - 자주 재생성되는 VM/Kubernetes 환경을 위한 Profile 중심 discovery/connection workflow.
 - SSH key/bootstrap/alias, Bastion/ProxyJump, remote kubeconfig retrieval/normalization, Kubernetes connectivity verification 경로.
 - Process execution을 위한 중앙 `CommandRunner` abstraction과 profile/SSH sink의 defensive validation.
@@ -45,7 +45,7 @@ Last verified: 2026-12-11 against the default branch (`993c07a`) after release 0
 
 - Unit/FakeRunner test는 application control flow를 증명하지만 실제 OpenSSH, kubectl, native filesystem, target cluster 동작을 증명하지 못합니다. Critical path 변경은 가능한 경우 real-binary/runtime evidence가 필요합니다.
 - Password 모드 SSH 인증(#26)은 실제 argv/env 구성을 검증하는 unit test(`BatchMode=yes` 없음, `StrictHostKeyChecking=accept-new` 있음, `sshpass -e`와 `SSHPASS` 사용)로 커버되지만, 실제 password 인증 SSH target에 대해서는 검증하지 못했습니다: 개발 환경에 그런 target이 없었습니다(다른 real-process 검증에 쓰인 로컬 Colima VM은 key 기반 인증만 지원합니다).
-- 현재 application은 macOS-first입니다. Rust/React의 portability만으로 다른 platform 지원을 주장하지 않습니다.
+- 현재 application은 macOS-first입니다. Rust 코어의 portability만으로 다른 platform 지원을 주장하지 않습니다.
 
 ## 주장하지 않음
 
@@ -58,7 +58,7 @@ Last verified: 2026-12-11 against the default branch (`993c07a`) after release 0
 - `AGENTS.md`
 - `docs/ARCHITECTURE.md`
 - `docs/03-mvp-design.md`
-- `src-tauri/`
+- `crates/`, `macos/ClusterDeckApp/`
 - repository `make verify` / CI
 - PR #16 (`e7daf5bcf64786c3d253674f6f0486882d040d70`)
 - commit `d4d143a` (local runtime provider, kubeconfig endpoint fetch, status banner UI)

@@ -1,0 +1,4 @@
+[bindings.swift]
+module_name = "ClusterDeckFFI"
+# Swift 6 strict concurrency: keep generated types out of the MainActor.
+default_isolation = "nonisolated"

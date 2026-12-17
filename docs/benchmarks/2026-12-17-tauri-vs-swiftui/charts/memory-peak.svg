@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 360" font-family="-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif">
+<rect x="0.5" y="0.5" width="759" height="359" rx="12" fill="#f8fafc" stroke="#e2e8f0"/>
+<text x="70" y="28" font-size="17" font-weight="600" fill="#0f172a">Peak memory during startup</text>
+<text x="70" y="46" font-size="11" fill="#475569">MB, lower is better  ·  bar = median, whisker = min–max</text>
+<line x1="70" x2="740" y1="290.0" y2="290.0" stroke="#e2e8f0"/>
+<text x="62" y="294.0" font-size="11" text-anchor="end" fill="#475569">0</text>
+<line x1="70" x2="740" y1="232.5" y2="232.5" stroke="#e2e8f0"/>
+<text x="62" y="236.5" font-size="11" text-anchor="end" fill="#475569">67.16</text>
+<line x1="70" x2="740" y1="175.0" y2="175.0" stroke="#e2e8f0"/>
+<text x="62" y="179.0" font-size="11" text-anchor="end" fill="#475569">134.3</text>
+<line x1="70" x2="740" y1="117.5" y2="117.5" stroke="#e2e8f0"/>
+<text x="62" y="121.5" font-size="11" text-anchor="end" fill="#475569">201.5</text>
+<line x1="70" x2="740" y1="60.0" y2="60.0" stroke="#e2e8f0"/>
+<text x="62" y="64.0" font-size="11" text-anchor="end" fill="#475569">268.6</text>
+<rect x="136.0" y="94.8" width="198.0" height="195.2" fill="#64748b" rx="3"/>
+<line x1="235.0" x2="235.0" y1="100.2" y2="90.0" stroke="#0f172a"/>
+<line x1="229.0" x2="241.0" y1="100.2" y2="100.2" stroke="#0f172a"/>
+<line x1="229.0" x2="241.0" y1="90.0" y2="90.0" stroke="#0f172a"/>
+<text x="235.0" y="84.0" font-size="12" font-weight="600" text-anchor="middle" fill="#0f172a">228.1</text>
+<text x="235.0" y="308" font-size="11" text-anchor="middle" fill="#475569">Tauri</text>
+<text x="235.0" y="322" font-size="11" text-anchor="middle" fill="#475569">(WebKit)</text>
+<rect x="466.0" y="205.3" width="198.0" height="84.7" fill="#6366f1" rx="3"/>
+<line x1="565.0" x2="565.0" y1="210.2" y2="199.2" stroke="#0f172a"/>
+<line x1="559.0" x2="571.0" y1="210.2" y2="210.2" stroke="#0f172a"/>
+<line x1="559.0" x2="571.0" y1="199.2" y2="199.2" stroke="#0f172a"/>
+<text x="565.0" y="193.2" font-size="12" font-weight="600" text-anchor="middle" fill="#0f172a">98.9</text>
+<text x="565.0" y="308" font-size="11" text-anchor="middle" fill="#475569">SwiftUI</text>
+<text x="70" y="350" font-size="10" fill="#64748b">n=6 each, same invocation, alternating order; peaks include short-lived CLI probes</text>
+</svg>

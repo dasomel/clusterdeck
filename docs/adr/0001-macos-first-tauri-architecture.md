@@ -1,6 +1,6 @@
 # ADR-0001: macOS-first Tauri Architecture
 
-- Status: Accepted
+- Status: Superseded by [ADR-0016](0016-rust-core-swiftui-native-shell.md) (shell only; the Rust-owns-privileged-operations and macOS-first decisions still stand)
 - Date: 2026-08-24
 
 ## Context

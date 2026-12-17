@@ -1,0 +1,42 @@
+import SwiftUI
+
+/// Port of src/screens/overview/FleetRow.tsx.
+struct FleetRow: View {
+    var profile: Profile
+    var status: VerificationResult?
+    var onOpen: (String) -> Void
+    var onConnect: (String) -> Void
+
+    /// "3 hosts · bastion · v1.30.0".
+    static func subtitle(profile: Profile, status: VerificationResult?) -> String {
+        var parts = [Format.count(profile.hosts.count, "host"), profile.bastion != nil ? "bastion" : "direct"]
+        if let v = status?.kubernetesVersion, !v.isEmpty { parts.append(v) }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: CD.Space.s3) {
+            Button { onOpen(profile.id) } label: {
+                VStack(alignment: .leading, spacing: CD.Space.s1) {
+                    Text(profile.name).font(CD.Typo.ui(CD.Typo.md, weight: .semibold)).foregroundStyle(CD.textPrimary)
+                    Text(Self.subtitle(profile: profile, status: status))
+                        .font(CD.Typo.ui(CD.Typo.xs)).foregroundStyle(CD.textTertiary)
+                }
+                .frame(minWidth: 160, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open cluster \(profile.name)")
+            .accessibilityHint(Self.subtitle(profile: profile, status: status))
+
+            HStack { Spacer(minLength: 0); PatchRail(steps: Rail.derive(profile: profile, lastResult: nil, status: status), variant: .mini); Spacer(minLength: 0) }
+
+            Button("Connect / Sync") { onConnect(profile.id) }
+                .buttonStyle(.cdSecondaryCompact)
+                .accessibilityLabel("Connect and sync \(profile.name)")
+        }
+        .padding(.horizontal, CD.Space.s4).padding(.vertical, CD.Space.s3)
+        .background(CD.bgElevated, in: RoundedRectangle(cornerRadius: CD.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: CD.Radius.md).stroke(CD.border, lineWidth: 1))
+    }
+}

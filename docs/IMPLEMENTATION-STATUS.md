@@ -6,7 +6,7 @@ This file records current default-branch behavior, not future product direction.
 
 ## Implemented
 
-- macOS-first Tauri 2 desktop application foundation with React/TypeScript UI and Rust-owned process/filesystem/network-sensitive operations.
+- macOS-first native desktop application: a SwiftUI shell over a pure-Rust core (`crates/clusterdeck-core`, UniFFI boundary in `crates/clusterdeck-ffi`, ADR-0016) with Rust-owned process/filesystem/network-sensitive operations.
 - Profile-oriented discovery and connection workflow for frequently recreated VM/Kubernetes environments.
 - SSH key/bootstrap and alias handling, Bastion/ProxyJump support, remote kubeconfig retrieval/normalization, and Kubernetes connectivity verification paths.
 - Central `CommandRunner` abstraction for process execution and defensive validation for profile identifiers/SSH sinks.
@@ -58,7 +58,7 @@ This file records current default-branch behavior, not future product direction.
 - `AGENTS.md`
 - `docs/ARCHITECTURE.md`
 - `docs/03-mvp-design.md`
-- `src-tauri/`
+- `crates/` and `macos/ClusterDeckApp/`
 - repository `make verify` / CI
 - PR #16 (`e7daf5bcf64786c3d253674f6f0486882d040d70`)
 - commit `d4d143a` (local runtime provider, kubeconfig endpoint fetch, status banner UI)

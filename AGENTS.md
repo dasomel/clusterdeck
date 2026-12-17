@@ -6,11 +6,13 @@ Before substantial work: find the relevant GitHub Issue, read `docs/ARCHITECTURE
 
 ## Architecture
 
-- Rust owns filesystem, process, SSH, kubeconfig, and network-sensitive operations; React/TypeScript is presentation only.
-- Treat Tauri command exposure, filesystem/process access, and public API widening as design changes.
+- Layout (ADR-0016): `crates/clusterdeck-core` is pure Rust and owns filesystem, process, SSH, kubeconfig, and network-sensitive operations; `crates/clusterdeck-ffi` is the UniFFI boundary (one async `invoke(command, args_json)` dispatcher in `dispatch.rs`, plus `startup()`/`shutdown()`); `macos/ClusterDeckApp` is the SwiftUI shell and is presentation only. The core must not depend on UI or FFI crates.
+- Treat adding a command to the FFI dispatcher, filesystem/process access, and public API widening (`pub` in the core) as design changes. Core functions that gate sensitive actions take an explicit `caller: &str` (ADR-0014); the shell passes `"main"` only from a user gesture.
 - All process execution goes through the `CommandRunner` trait (`services/process.rs`), never `tokio::process::Command` directly — this is what makes services unit-testable with a `FakeRunner` instead of hitting real SSH/kubectl/osascript.
 - Any `profile.id`, host/bastion name, or address that reaches a privileged sink (SSH argv, `~/.ssh/config`, `/etc/hosts`, a generated file path) must be validated via `services/validate.rs` (`is_safe_profile_id`, `is_safe_ssh_identifier`) first. `store::upsert_profile` enforces this at the persistence boundary; a new sink should still re-check rather than assume upstream validation covers it.
-- Frontend styling uses the CSS custom-property tokens in `src/styles/tokens.css` (`--bg`, `--border`, `--text-primary`, `--accent`, `--font-mono`, light/dark via `prefers-color-scheme` + an explicit `data-theme` override). Reuse them; do not hardcode colors.
+- SwiftUI styling uses the adaptive color/spacing/typography tokens in `macos/ClusterDeckApp/Sources/ClusterDeckApp/Theme/Tokens.swift` (`CD.*`; light/dark follows the system with an explicit override, derived from `design/design-tokens.json`). Reuse them; do not hardcode colors in views.
+- The app binary doubles as the local-DNS responder (ADR-0011, ADR-0016): `main.swift` must call `run_cli_mode` with the process arguments before any UI exists. Do not move that logic into `@main`/SwiftUI startup, and never launch the GUI for `--dns-responder*` arguments.
+- The UniFFI Swift bindings are generated (`scripts/gen-bindings.sh`) and gitignored; never hand-edit them. Swift decodes core types with `Codable` in `Models/`; when a core serde type changes, update the matching Swift model and its test in the same change.
 
 ## Security
 
@@ -23,9 +25,9 @@ Before substantial work: find the relevant GitHub Issue, read `docs/ARCHITECTURE
 
 ## Validation
 
-`make verify` is the local gate (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --all-targets --all-features`, `pnpm build`); `docs/CI.md` also lists the Tauri configuration check. `make evidence` runs the stages and appends sanitized exit-code/timing records to `research/evidence/YYYY-MM.jsonl` per `docs/research-evidence.md`.
+`make verify` is the local gate (`cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-targets --all-features`, `swift test` for the SwiftUI package, and the `.app` build via `scripts/build-app.sh --no-dmg`); see `docs/CI.md`. `make evidence` runs the stages and appends sanitized exit-code/timing records to `research/evidence/YYYY-MM.jsonl` per `docs/research-evidence.md`.
 
-A `FakeRunner` test proves the code path runs, not that the external command behaves as intended. When a change touches how an SSH argv, `/etc/hosts`/`~/.ssh/config` write, or kubeconfig normalization is actually built, also exercise the real binary once (a temporary `#[ignore]`d test against a real local target such as `colima`'s SSH-exposed VM, removed before committing). State which checks ran: frontend/unit evidence is not Tauri/native/SSH/Kubernetes runtime evidence.
+A `FakeRunner` test proves the code path runs, not that the external command behaves as intended. When a change touches how an SSH argv, `/etc/hosts`/`~/.ssh/config` write, or kubeconfig normalization is actually built, also exercise the real binary once (a temporary `#[ignore]`d test against a real local target such as `colima`'s SSH-exposed VM, removed before committing). State which checks ran: Rust/Swift unit evidence is not running-app, native-macOS, SSH, or Kubernetes runtime evidence. Launching the app runs `startup()`, which reaps and restores real SSH tunnels on that machine.
 
 ## Documentation
 

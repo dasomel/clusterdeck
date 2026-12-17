@@ -45,7 +45,7 @@ run_stage() {
 }
 
 overall=0
-for stage in format lint test build; do
+for stage in format lint test swift-test build; do
   run_stage "$stage" || overall=1
 done
 

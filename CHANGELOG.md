@@ -6,14 +6,24 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 
 ## [Unreleased]
 
-### Fixed
-
-- The profile editor's "Detect local VM" tooltip now names Vagrant alongside Colima and Lima, matching what detection finds
-
 ### Changed
 
-- Dependencies refreshed within the 14-day cooling window: Tauri 2.13.0 (`tauri-build` 2.8.0, wry 0.58, tao 0.38) with `@tauri-apps/api`/`@tauri-apps/cli` ~2.13.0, hickory-proto 0.26.4, sha2 0.11.3 and other minor/patch `Cargo.lock` updates
-- Documentation refreshed for 0.9.2 behaviour: release status and Trusted CAs / Local Runtime locations in the README, the `profiles.yaml.pre-local-dns.bak` backup name in the compatibility guide, and the implementation status
+- Replaced the Tauri 2 + React shell with a native **SwiftUI** app on a pure-Rust core
+  (`crates/clusterdeck-core`), bridged by UniFFI (`crates/clusterdeck-ffi`). The Discovery →
+  Bootstrap → SSH → kubeconfig → Verify workflow, all privileged operations and the profile/state
+  formats on disk are unchanged (ADR-0016, supersedes ADR-0001's shell choice).
+- Release artifacts are now built with `scripts/build-app.sh` (ad-hoc signed `.app` / `.dmg`);
+  the app no longer embeds a WebView or Node toolchain.
+- Single workspace version in the root `Cargo.toml`.
+- Documentation refreshed for 0.9.2 behaviour (release status, Trusted CAs / Local Runtime locations, the `profiles.yaml.pre-local-dns.bak` backup name, implementation status)
+
+### Added
+
+- Menu-bar extra with per-cluster quick actions and a "Check for Updates…" app-menu item.
+
+### Fixed
+
+- The profile editor's "Detect local VM" tooltip now names Vagrant alongside Colima and Lima, matching what detection finds (also in the SwiftUI shell)
 
 ## [0.9.2] - 2026-11-25
 

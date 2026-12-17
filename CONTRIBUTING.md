@@ -8,7 +8,7 @@ Thank you for contributing to ClusterDeck.
 - User-facing functionality should remain simple and safe: discover → connect → sync → verify.
 - Keep the application focused on local environment access. ClusterDeck is not a general Kubernetes resource management console.
 - Prefer small, testable, reviewable changes.
-- Security-sensitive operations belong in the Rust/Tauri backend, not in the frontend.
+- Security-sensitive operations belong in the Rust core (`crates/clusterdeck-core`), not in the SwiftUI shell.
 - Never commit real infrastructure addresses, credentials, private keys, bearer tokens, or kubeconfigs.
 
 ## Before Making a Change
@@ -21,11 +21,9 @@ Thank you for contributing to ClusterDeck.
 ## Development Stack
 
 - macOS-first
-- Tauri 2
-- Rust
-- React + TypeScript
-- Vite
-- Tailwind CSS
+- Rust (core + UniFFI bindings)
+- SwiftUI / Swift 6 (macOS 14+)
+- SwiftPM
 - OpenSSH / `kubectl` integration for the MVP
 
 See `docs/ARCHITECTURE.md` and `docs/03-mvp-design.md` for the current design.
@@ -50,7 +48,7 @@ Use Conventional Commits where practical:
 feat: add SSH host discovery
 fix: handle unreachable bastion
 refactor: split kubeconfig service
-chore: update Tauri dependencies
+chore: update Rust dependencies
 docs: document profile model
 ```
 
@@ -59,9 +57,7 @@ docs: document profile model
 At minimum, run the checks relevant to the change:
 
 ```bash
-pnpm install
-pnpm build
-cargo check --manifest-path src-tauri/Cargo.toml
+make verify
 ```
 
 For functionality involving SSH, kubeconfig, or Kubernetes connectivity, add or perform a reproducible integration check when the environment allows it.
