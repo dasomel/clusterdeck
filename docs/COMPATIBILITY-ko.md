@@ -60,11 +60,11 @@ ClusterDeck의 모든 런타임 상태 파일은 오직 `~/.clusterdeck/` 아래
 - **다운그레이드 시 동작:** 0.5.0 미만 구버전은 `host_mapping` 키를 인식하지 못하므로, 기존 `manage_hosts_file`이 없으면 이름 해석 매핑이 비활성화(`false`)됩니다 (ADR-0011 R9).
 - **자동 백업 파일:** 0.5.0 마이그레이션 실행 시 다음 백업 파일이 자동 생성됩니다:
   ```text
-  ~/.clusterdeck/profiles.yaml.pre-local-dns-backup
+  ~/.clusterdeck/profiles.yaml.pre-local-dns.bak
   ```
 - **복구 방법:** 0.5.0 미만으로 다운그레이드 시 해당 백업 파일을 원본으로 복사합니다:
   ```bash
-  cp ~/.clusterdeck/profiles.yaml.pre-local-dns-backup ~/.clusterdeck/profiles.yaml
+  cp ~/.clusterdeck/profiles.yaml.pre-local-dns.bak ~/.clusterdeck/profiles.yaml
   ```
 
 ### 2.2 0.4.0 미만 버전으로 다운그레이드

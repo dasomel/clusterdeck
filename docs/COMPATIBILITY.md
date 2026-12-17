@@ -60,11 +60,11 @@ ClusterDeck designs state to be backward-tolerable, but downgrades below schema 
 - **Behavior on Downgrade:** Versions prior to 0.5.0 will not recognize `host_mapping`. They will fall back to reading `manage_hosts_file` (if present) or default to `false`.
 - **Automatic Backup:** During the 0.5.0 upgrade migration, ClusterDeck creates an automatic backup file at:
   ```text
-  ~/.clusterdeck/profiles.yaml.pre-local-dns-backup
+  ~/.clusterdeck/profiles.yaml.pre-local-dns.bak
   ```
 - **Recovery:** If rolling back to pre-0.5.0, restore the pre-migration backup:
   ```bash
-  cp ~/.clusterdeck/profiles.yaml.pre-local-dns-backup ~/.clusterdeck/profiles.yaml
+  cp ~/.clusterdeck/profiles.yaml.pre-local-dns.bak ~/.clusterdeck/profiles.yaml
   ```
 
 ### 2.2 Downgrading Below 0.4.0

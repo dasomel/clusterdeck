@@ -15,10 +15,15 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 - Release artifacts are now built with `scripts/build-app.sh` (ad-hoc signed `.app` / `.dmg`);
   the app no longer embeds a WebView or Node toolchain.
 - Single workspace version in the root `Cargo.toml`.
+- Documentation refreshed for 0.9.2 behaviour (release status, Trusted CAs / Local Runtime locations, the `profiles.yaml.pre-local-dns.bak` backup name, implementation status)
 
 ### Added
 
 - Menu-bar extra with per-cluster quick actions and a "Check for Updates…" app-menu item.
+
+### Fixed
+
+- The profile editor's "Detect local VM" tooltip now names Vagrant alongside Colima and Lima, matching what detection finds (also in the SwiftUI shell)
 
 ## [0.9.2] - 2026-11-25
 

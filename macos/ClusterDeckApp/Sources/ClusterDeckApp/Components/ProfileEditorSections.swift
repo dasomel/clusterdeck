@@ -26,7 +26,7 @@ struct ProfileEditorHostsSection: View {
                     CDBusyLabel(title: model.detectingLocal ? "Detecting…" : "Detect local VM", systemImage: "magnifyingglass", busy: model.detectingLocal)
                 }
                 .buttonStyle(.cdSecondaryCompact).disabled(model.detectingLocal)
-                .help("Detect local VMs (Colima, Lima)")
+                .help("Detect local VMs (Colima, Lima, Vagrant)")
                 Button { model.addHost() } label: { Label("Add host", systemImage: "plus") }
                     .buttonStyle(.cdSecondaryCompact)
             }

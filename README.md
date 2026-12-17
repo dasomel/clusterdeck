@@ -10,19 +10,19 @@ ClusterDeck is designed for environments that are frequently created, deleted, o
 
 ClusterDeck is an **early MVP / source-first project**. The repository currently documents and implements the workstation-access flow around Profiles, SSH, bastion/ProxyJump, kubeconfig retrieval/normalization, and Kubernetes connectivity checks.
 
-Releases 0.6.0 and 0.6.1 are available as macOS `.dmg` artifacts; the release pipeline builds ad-hoc signed apps, so macOS shows an "unidentified developer" warning on first launch. ClusterDeck remains an early MVP for workstation access, VM inventory, and local runtime workflows; broad fleet management and a general Kubernetes administration console are outside its scope.
+Releases up to 0.9.2 (2026-11-25) are available as macOS `.dmg` artifacts; the release pipeline builds ad-hoc signed apps, so macOS shows an "unidentified developer" warning on first launch. ClusterDeck remains an early MVP for workstation access, VM inventory, and local runtime workflows; broad fleet management and a general Kubernetes administration console are outside its scope.
 
 ## What ClusterDeck Changes on Your Mac
 
 ClusterDeck asks macOS for permission before touching anything outside its own data directory (`~/.clusterdeck/`). It never overwrites a file it doesn't own — it only ever writes inside a clearly marked block and leaves everything else in that file untouched. Specifically:
 
-- **Login Keychain (CA certificates)** — when you choose to trust a cluster's internal CA (an opt-in action per discovered endpoint, or from Settings → Trusted CAs), ClusterDeck adds that certificate to your **login keychain** (never the System keychain), scoped only to the SSL/TLS trust policy. macOS will show its own authorization prompt (password or Touch ID) each time. You can inspect what's trusted in Keychain Access.app at any time, or remove it from ClusterDeck itself (Settings → Trusted CAs, or the "Remove" action on a trusted endpoint) — both properly untrust the certificate rather than just forgetting it locally.
+- **Login Keychain (CA certificates)** — when you choose to trust a cluster's internal CA (an opt-in action per discovered endpoint, or from Kubeconfig → Trusted CAs), ClusterDeck adds that certificate to your **login keychain** (never the System keychain), scoped only to the SSL/TLS trust policy. macOS will show its own authorization prompt (password or Touch ID) each time. You can inspect what's trusted in Keychain Access.app at any time, or remove it from ClusterDeck itself (Kubeconfig → Trusted CAs, or the "Remove" action on a trusted endpoint) — both properly untrust the certificate rather than just forgetting it locally.
 - **`/etc/hosts`** — off by default, opt-in per Profile. When enabled, ClusterDeck writes cluster-internal domain entries inside a single marked block (`# >>> ClusterDeck BEGIN (profile: <id>) >>>` … `# <<< ClusterDeck END (profile: <id>) <<<`) via a macOS admin-privileged prompt. It only ever edits its own block for that profile.
   - Optional **Gateway address** (IP): for clusters whose gateway sits behind an external load balancer (private nodes), discovered endpoints map to this IP instead of the cluster's private address. For a local runtime whose ingress VIP is not routable from the Mac, `gateway_address: 127.0.0.1` can target a host-side listener.
 - **Local DNS (`/etc/resolver/<zone>`)** — opt-in per Profile (`host_mapping: local_dns`). Recommended over `/etc/hosts` for full macOS Safari/Network.framework compatibility and zero-prompt record updates. Writes dedicated `/etc/resolver/<zone>` files pointing to a loopback-only authoritative responder (`127.0.0.1:15353`) run via a user LaunchAgent. See [Local DNS User Guide](docs/LOCAL-DNS.md).
 - **`~/.ssh/config`** — ClusterDeck adds one `Include ~/.clusterdeck/ssh/*.conf` line and keeps its own per-profile SSH options in that included directory, rather than writing directly into your config.
 
-If you ever want to remove everything ClusterDeck has added: untrust its CAs from Keychain Access.app (or ClusterDeck's own Settings), delete the marked block(s) from `/etc/hosts` if you opted in, remove any marked files from `/etc/resolver/`, remove the `Include` line from `~/.ssh/config`, and delete `~/.clusterdeck/`.
+If you ever want to remove everything ClusterDeck has added: untrust its CAs from Keychain Access.app (or ClusterDeck's own Kubeconfig → Trusted CAs tab), delete the marked block(s) from `/etc/hosts` if you opted in, remove any marked files from `/etc/resolver/`, remove the `Include` line from `~/.ssh/config`, and delete `~/.clusterdeck/`.
 
 On launch, ClusterDeck checks for updates with one unauthenticated GET to `api.github.com`, sending only the app name and version (no user or infrastructure identifiers). Use **ClusterDeck → Check for Updates…** in the macOS menu bar to check manually or open an available release in your browser. Downloads and installation remain manual; launch failures are silent. See [ADR-0013](docs/adr/0013-update-check.md).
 
@@ -54,9 +54,9 @@ Kubernetes Connectivity Check
 
 ![Connected profile dashboard showing host reachability, Kubernetes sync status, and discovered cluster endpoints](docs/screenshots/main-dashboard.png)
 
-**Settings** — trusted CAs and the read-only Local Runtime discovery section for Colima/Lima/Vagrant:
+**Kubeconfig manager (earlier layout)** — kubeconfig details, trusted CAs and the read-only Local Runtime discovery for Colima/Lima/Vagrant. This screenshot predates the current sidebar layout: trusted CAs are now a tab on the **Kubeconfig** screen, and Local Runtime is a panel on the **Infrastructure** screen:
 
-![Settings view showing kubeconfig details, trusted CAs, and local runtime discovery](docs/screenshots/settings.png)
+![Earlier kubeconfig manager view showing kubeconfig details, trusted CAs, and local runtime discovery](docs/screenshots/settings.png)
 
 **New profile** — host discovery and the opt-in bastion / bootstrap / kubeconfig / `/etc/hosts` settings:
 
