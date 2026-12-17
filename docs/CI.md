@@ -4,7 +4,7 @@
 
 GitHub Actions is the baseline verification gate for changes to ClusterDeck.
 
-The initial CI runs on macOS because ClusterDeck is currently a macOS-first Tauri application.
+CI runs on macOS because ClusterDeck is a macOS-only Rust core + SwiftUI application (ADR-0016).
 
 ## Checks
 
@@ -13,18 +13,16 @@ Pull requests and pushes to `main` run:
 1. Rust formatting (`cargo fmt --check`)
 2. Rust linting (`cargo clippy -D warnings`)
 3. Rust tests
-4. Frontend TypeScript/Vite build
-5. Tauri environment/configuration validation
+4. Swift tests for the SwiftUI app (`make swift-test`, regenerates the UniFFI bindings)
+5. App build and ad-hoc signing (`make build`)
 
-## Dependency installation
+## Dependencies
 
-The repository does not yet commit a frontend lockfile while the initial dependency set is being stabilized. CI therefore uses `pnpm install --no-frozen-lockfile` during the bootstrap stage.
-
-Once the dependency graph is stabilized, a lockfile must be committed and CI changed to `pnpm install --frozen-lockfile`.
+Rust dependencies are pinned by the committed `Cargo.lock`. The SwiftUI package has no third-party Swift dependencies; the UniFFI Swift bindings are generated at build time (`scripts/gen-bindings.sh`) and are not committed.
 
 ## Release builds
 
-Release packaging, code signing, notarization, and DMG publication are intentionally separate from PR verification. They will be introduced after the local application build is stable and the macOS signing/notarization policy is defined.
+Release packaging (`scripts/build-app.sh`, ad-hoc signed `.app` and `.dmg`) runs from the tag-triggered release workflow, separate from PR verification. Developer ID signing and notarization remain undefined.
 
 ## Security
 

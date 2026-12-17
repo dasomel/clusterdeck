@@ -2,7 +2,7 @@
 
 ## 1. Direction
 
-ClusterDeck follows the proven local-desktop pattern used by KubeMetal: Tauri v2 provides the macOS application shell, Rust owns native/system operations, and React/TypeScript owns the interface.
+ClusterDeck follows a local-desktop pattern: a pure-Rust core owns native/system operations and a native SwiftUI shell owns the interface, joined by a UniFFI boundary (ADR-0016). The MVP originally shipped on Tauri v2 + React; that shell was replaced without changing the workflow or the core.
 
 ClusterDeck is intentionally much smaller. The initial app is a connection switcher, not a Kubernetes management console.
 
@@ -36,27 +36,12 @@ kubectl connectivity check
 
 ```text
 clusterdeck/
-├── src/
-│   ├── App.tsx
-│   ├── main.tsx
-│   └── styles.css
-├── src-tauri/
-│   ├── src/
-│   │   ├── main.rs
-│   │   ├── lib.rs
-│   │   ├── commands/
-│   │   │   ├── mod.rs
-│   │   │   ├── app.rs
-│   │   │   ├── profiles.rs
-│   │   │   └── connection.rs
-│   │   └── services/
-│   │       ├── mod.rs
-│   │       ├── config.rs
-│   │       └── process.rs
-│   ├── capabilities/
-│   │   └── default.json
-│   ├── Cargo.toml
-│   └── tauri.conf.json
+├── crates/
+│   ├── clusterdeck-core/        # pure Rust: services/ (native/system integration) + commands/ (orchestration)
+│   │   └── src/{lib.rs, lifecycle.rs, commands/, services/}
+│   └── clusterdeck-ffi/         # UniFFI boundary: invoke(command, json), startup(), shutdown()
+├── macos/ClusterDeckApp/        # SwiftUI shell (SwiftPM): Models, API, Theme, State, Screens, Components
+├── scripts/                     # gen-bindings.sh, build-app.sh (.app/.dmg)
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── SECURITY.md
@@ -207,19 +192,19 @@ Failures should identify the stage rather than showing one generic connection er
 
 The KubeMetal project provides useful conventions to reuse conceptually:
 
-- Tauri v2 + Rust + React/TypeScript.
-- Thin `main.rs`, application setup in the Rust library entrypoint.
-- `commands/` for Tauri IPC commands.
+- Rust core + SwiftUI shell over UniFFI.
+- Application lifecycle hooks (`startup`/`shutdown`) live in the core, called by the shell.
+- `commands/` for the orchestration entry points the shell invokes.
 - `services/` for native process/system integration.
 - Explicit CLI path resolution for packaged macOS apps.
-- Feature-oriented React components as the UI grows.
+- Feature-oriented SwiftUI screens as the UI grows.
 - Documentation separated into proposal, requirements, MVP, architecture, and security concerns.
 
 ClusterDeck should not copy KubeMetal-specific infrastructure logic, commands, or application features. The reuse is structural and architectural only.
 
 ## 11. First implementation sequence
 
-1. Make the Tauri app build and launch on Apple Silicon macOS. — implemented
+1. Make the app build and launch on Apple Silicon macOS. — implemented
 2. Replace sample profile data with `~/.clusterdeck/profiles.yaml`. — implemented
 3. Implement SSH host probe and retry. — implemented
 4. Implement optional password bootstrap and key verification. — implemented

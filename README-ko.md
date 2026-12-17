@@ -65,8 +65,7 @@ Kubernetes 연결 확인
 ## 초기 범위
 
 - macOS 중심 데스크톱 앱
-- Tauri 2 + Rust 백엔드
-- React + TypeScript 프론트엔드
+- Rust 코어(`crates/clusterdeck-core`) + SwiftUI 네이티브 셸(`macos/ClusterDeckApp`), UniFFI(`crates/clusterdeck-ffi`)로 연결 — ADR-0016 참고
 - 멀티 VM Host Profile
 - SSH 공개키 bootstrap 및 alias 관리
 - Bastion / ProxyJump
@@ -130,16 +129,17 @@ SSH는 성공했지만 Kubernetes API가 실패하면 완전한 Profile 성공�
 
 ## 개발
 
+macOS 14+, Xcode(Swift 6), Rust 툴체인이 필요합니다.
+
 ```bash
-pnpm install
-pnpm tauri dev
+make dev        # ClusterDeck.app 빌드 후 실행
+make release    # dist-app/ 에 ad-hoc 서명된 .app 및 .dmg 생성
 ```
 
-검증:
+검증(로컬 게이트이며 CI도 같은 단계를 실행합니다):
 
 ```bash
-pnpm build
-cargo check --manifest-path src-tauri/Cargo.toml
+make verify     # cargo fmt/clippy/test, swift test, 앱 빌드
 ```
 
 ## 문서 안내

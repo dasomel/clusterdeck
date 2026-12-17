@@ -36,18 +36,17 @@ The first implementation should prioritize native macOS behavior, Keychain integ
 
 | Layer | Choice | Purpose |
 | --- | --- | --- |
-| Desktop | Tauri 2 | Lightweight macOS application shell |
+| Desktop | SwiftUI (Swift 6, macOS 14+) | Native macOS application shell, menu-bar extra (ADR-0016) |
 | Backend | Rust | SSH orchestration, discovery, configuration, process execution, filesystem operations |
-| Frontend | React + TypeScript | Profile and connection UI |
-| UI | shadcn/ui-style components | Simple, compact interface |
+| FFI | UniFFI (`crates/clusterdeck-ffi`) | One async `invoke(command, json)` boundary plus `startup()` / `shutdown()` |
 | Configuration | YAML | Human-readable ClusterDeck profile definitions |
 | Local state | Files first | Keep MVP simple; evaluate SQLite later |
 | SSH | Native `ssh` / `ssh-copy-id` first | Reuse mature OpenSSH behavior during MVP |
 | Kubernetes | `kubectl` + kubeconfig parsing | Reuse the standard Kubernetes client configuration model |
 
-### Why Rust + Tauri
+### Why a Rust core + SwiftUI shell
 
-The product is primarily a local systems tool. Its important operations are filesystem access, SSH execution, configuration generation, kubeconfig processing, and local command execution. Tauri keeps the UI lightweight while Rust provides a strong backend boundary for privileged and security-sensitive operations.
+The product is primarily a local systems tool. Its important operations are filesystem access, SSH execution, configuration generation, kubeconfig processing, and local command execution. A native SwiftUI shell keeps the UI lightweight (no WebView or Node toolchain) while Rust provides a strong backend boundary for privileged and security-sensitive operations.
 
 The MVP should avoid implementing a complete SSH client unless there is a concrete requirement. Existing OpenSSH commands provide mature support for keys, ProxyJump, known-host behavior, and enterprise SSH configurations.
 
@@ -55,13 +54,13 @@ The MVP should avoid implementing a complete SSH client unless there is a concre
 
 ```text
 ┌──────────────────────────────────────────────┐
-│ Tauri UI                                     │
-│ React / TypeScript                            │
+│ SwiftUI shell (macos/ClusterDeckApp)          │
+│ Swift 6 · @Observable stores                  │
 │                                              │
 │ Profiles · Hosts · Connect · Status          │
 │ Infrastructure (VM Inventory & Environments) │
 └───────────────────────┬──────────────────────┘
-                        │ Tauri Commands
+                        │ UniFFI invoke (JSON)
 ┌───────────────────────▼──────────────────────┐
 │ Rust Application Core                         │
 │                                              │
@@ -349,7 +348,7 @@ The main interaction should require as few clicks as possible. Detailed configur
 
 ## 14. Local Runtime Detection (Profile Prefill + Settings Dashboard)
 
-`services/local_runtime.rs` and `commands/local_runtime.rs` expose one Tauri command,
+`services/local_runtime.rs` and `commands/local_runtime.rs` expose one command,
 `detect_local_hosts`, that concurrently probes Colima, Lima, and Vagrant on the local machine
 and returns a vendor-neutral `Vec<DiscoveredLocalHost>` (including `arch`, `cpus`,
 `memory_bytes`, `disk_bytes`, and an associated `docker_context` where one can be resolved;
@@ -369,9 +368,9 @@ opening a host-side shell scoped to the instance's Docker/kube context, and copy
 runtime summary — scoped to Colima and Lima only (not Vagrant). `services/local_runtime_lifecycle.rs`
 dispatches on a `LocalRuntimeProvider` enum (`Colima | Lima`), never a free string, and re-confirms
 every `(provider, instance_name)` pair against a fresh `detect_local_hosts` listing before acting, so
-a stale or hostile instance name from the frontend can never reach `colima`/`limactl` argv or the
-Terminal-launch script. Start/Stop/Restart are additionally guarded by a `LifecycleGuard` (Tauri
-managed state) that rejects a second concurrent operation on the same instance. Opening a shell or a
+a stale or hostile instance name from the UI can never reach `colima`/`limactl` argv or the
+Terminal-launch script. Start/Stop/Restart are additionally guarded by a `LifecycleGuard` (a process-wide
+guard held by the FFI layer) that rejects a second concurrent operation on the same instance. Opening a shell or a
 context shell reuses `process::open_with_system`'s `CommandRunner`-based error-handling shape via a
 sibling helper, `process::open_terminal_with_command`, which drives `Terminal.app` through
 `osascript`'s `do script` (there is no URL scheme for an arbitrary command the way `ssh://` covers a
@@ -410,7 +409,7 @@ its permanent admin and realm users. A failing source never hides the others. Se
 
 `services/ca_trust.rs` and `commands/ca_trust.rs` resolve the Kubernetes `Secret` backing a
 discovered Ingress/ApisixTls endpoint's TLS termination, fetch its `ca.crt` only (`tls.key` and
-any other Secret field are discarded server-side and never cross the Tauri IPC boundary), and
+any other Secret field are discarded server-side and never cross the FFI boundary), and
 fingerprint it natively (SHA-256/SHA-1). Each `Profile` persists a `trusted_cas` record keyed by
 the originating Secret ref; on each discovery pass the freshly-fetched CA's fingerprint is
 compared against that record to compute a `New` / `Trusted` / `Rotated` status per CA, since these

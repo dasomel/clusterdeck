@@ -6,6 +6,20 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 
 ## [Unreleased]
 
+### Changed
+
+- Replaced the Tauri 2 + React shell with a native **SwiftUI** app on a pure-Rust core
+  (`crates/clusterdeck-core`), bridged by UniFFI (`crates/clusterdeck-ffi`). The Discovery →
+  Bootstrap → SSH → kubeconfig → Verify workflow, all privileged operations and the profile/state
+  formats on disk are unchanged (ADR-0016, supersedes ADR-0001's shell choice).
+- Release artifacts are now built with `scripts/build-app.sh` (ad-hoc signed `.app` / `.dmg`);
+  the app no longer embeds a WebView or Node toolchain.
+- Single workspace version in the root `Cargo.toml`.
+
+### Added
+
+- Menu-bar extra with per-cluster quick actions and a "Check for Updates…" app-menu item.
+
 ## [0.9.2] - 2026-11-25
 
 ### Fixed

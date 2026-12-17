@@ -12,8 +12,8 @@ Closes #
 
 ## Verification
 
-- [ ] `pnpm build`
-- [ ] `cargo check --manifest-path src-tauri/Cargo.toml`
+- [ ] `make verify` (fmt, clippy, Rust + Swift tests, app build)
+- [ ] `cargo check --workspace`
 - [ ] Relevant integration verification performed
 
 ## Security / Data

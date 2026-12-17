@@ -1,11 +1,15 @@
 node_modules/
 dist/
-pnpm-lock.yaml
 
-src-tauri/target/
-src-tauri/gen/
+target/
 
 .DS_Store
 .idea/
 
 .superpowers/
+
+# SwiftUI shell build output / generated UniFFI bindings
+macos/ClusterDeckApp/.build/
+macos/ClusterDeckApp/Sources/ClusterDeckApp/Generated/
+macos/ClusterDeckApp/Sources/ClusterDeckFFIFFI/include/ClusterDeckFFIFFI.h
+dist-app/

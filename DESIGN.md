@@ -57,9 +57,9 @@ tokens:
 
 ## Architecture and Desktop UI Boundaries
 
-- Tauri desktop host handles OS-level process management and SSH execution.
-- React frontend communicates via strictly typed Tauri IPC invoke channels.
-- UI state updates reactively without blocking terminal streams.
+- The Rust core handles OS-level process management and SSH execution.
+- The SwiftUI shell communicates with it through the UniFFI `invoke` boundary and decodes typed `Codable` models (ADR-0016).
+- UI state updates reactively (`@Observable` stores) without blocking terminal streams.
 
 ## Infrastructure Inventory
 

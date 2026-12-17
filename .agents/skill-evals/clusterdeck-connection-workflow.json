@@ -20,8 +20,8 @@
   },
   "deterministicChecks": [
     { "command": "make verify", "status": "pass" },
-    { "command": "cd src-tauri && cargo test --all-targets --all-features", "status": "pass" },
-    { "command": "cd src-tauri && cargo test --all-features -- --ignored real_process_receives real_ssh_binary_parses", "status": "pass" }
+    { "command": "cargo test --workspace --all-targets --all-features", "status": "pass" },
+    { "command": "cargo test --workspace --all-features -- --ignored real_process_receives real_ssh_binary_parses", "status": "pass" }
   ],
   "unverified": [
     "No real SSH/k3s/Kubernetes target was available, so no live connect/bootstrap/kubeconfig-fetch evidence was gathered; only the local ssh binary argv/config-parse tests ran.",

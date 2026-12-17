@@ -65,8 +65,7 @@ Kubernetes Connectivity Check
 ## Initial Scope
 
 - macOS-first desktop application
-- Tauri 2 + Rust backend
-- React + TypeScript frontend
+- Rust core (`crates/clusterdeck-core`) + SwiftUI native shell (`macos/ClusterDeckApp`), bridged by UniFFI (`crates/clusterdeck-ffi`) — see ADR-0016
 - Multi-VM host Profiles
 - SSH key bootstrap and alias management
 - Bastion / ProxyJump support
@@ -126,16 +125,17 @@ If SSH succeeds but the Kubernetes API fails, treat that as a partial connection
 
 ## Development
 
+Requires macOS 14+, Xcode (Swift 6), and a Rust toolchain.
+
 ```bash
-pnpm install
-pnpm tauri dev
+make dev        # build ClusterDeck.app and launch it
+make release    # ad-hoc signed .app and .dmg in dist-app/
 ```
 
-Validation:
+Validation (the local gate; CI runs the same stages):
 
 ```bash
-pnpm build
-cargo check --manifest-path src-tauri/Cargo.toml
+make verify     # cargo fmt/clippy/test, swift test, app build
 ```
 
 ## Documentation Map

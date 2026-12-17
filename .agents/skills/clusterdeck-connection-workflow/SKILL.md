@@ -2,7 +2,7 @@
 name: clusterdeck-connection-workflow
 description: Implement or debug ClusterDeck Discovery → SSH bootstrap/ProxyJump → kubeconfig fetch/normalize/verify flows while preserving CommandRunner, input validation, user-config ownership, secret handling, and real SSH/kubectl evidence. Use for SSH, bastion, hosts-file, kubeconfig, discovery, or verification-path changes.
 license: Apache-2.0
-compatibility: Requires the ClusterDeck checkout and project Rust/Tauri/pnpm toolchain; real-path verification requires suitable SSH and Kubernetes targets.
+compatibility: Requires the ClusterDeck checkout and project Rust + Xcode/SwiftPM toolchain; real-path verification requires suitable SSH and Kubernetes targets.
 metadata:
   openforge-scope: project
   openforge-owner: dasomel/clusterdeck
@@ -42,7 +42,7 @@ metadata:
 
 ## Verification
 
-Report static/build/unit evidence separately from real SSH/Tauri/Kubernetes evidence. `FakeRunner` proves the code path, not the behavior of an actual SSH server, known_hosts interaction, filesystem permission, or kubectl context.
+Report static/build/unit evidence separately from real SSH/SwiftUI-app/Kubernetes evidence. `FakeRunner` proves the code path, not the behavior of an actual SSH server, known_hosts interaction, filesystem permission, or kubectl context.
 
 A fresh-session replay of this skill's Workflow against a real SSH/k3s target, including a deliberate candidate-path fallback regression, is recorded in `research/issue-22-connection-workflow-replay-2026-09-22.md`.
 
@@ -50,7 +50,7 @@ A fresh-session replay of this skill's Workflow against a real SSH/k3s target, i
 
 - The change would overwrite uncontrolled portions of user config.
 - It exposes secrets/private keys to the frontend or process argv.
-- It widens Tauri command/process/filesystem authority beyond the approved architecture.
+- It widens the FFI command/process/filesystem authority beyond the approved architecture.
 - Real external-command behavior is central to the fix but cannot be exercised or otherwise evidenced.
 
 ## References
@@ -58,6 +58,6 @@ A fresh-session replay of this skill's Workflow against a real SSH/k3s target, i
 - `AGENTS.md`
 - `docs/ARCHITECTURE.md`
 - `docs/03-mvp-design.md`
-- `src-tauri/src/services/process.rs`
-- `src-tauri/src/services/validate.rs`
+- `crates/clusterdeck-core/src/services/process.rs`
+- `crates/clusterdeck-core/src/services/validate.rs`
 - `Makefile`

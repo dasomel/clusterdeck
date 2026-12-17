@@ -1,0 +1,241 @@
+{
+  "anomalies": [
+    {
+      "label": "swiftui-fixed",
+      "leftover_processes": 0,
+      "quit_forced": true,
+      "seq": 8,
+      "ssh_tunnels_after": 0
+    }
+  ],
+  "environment": {
+    "apps": {
+      "swiftui-fixed": {
+        "archs": "arm64",
+        "bundle_mb": 14.0,
+        "executable_mb": 13.6,
+        "executable_sha256": "2d4cc6717938e3b8",
+        "linked_libraries": 28,
+        "links_webkit": false,
+        "version": "0.9.2"
+      },
+      "tauri": {
+        "archs": "arm64",
+        "bundle_mb": 16.4,
+        "executable_mb": 15.98,
+        "executable_sha256": "529cd633889c39e4",
+        "linked_libraries": 14,
+        "links_webkit": true,
+        "version": "0.9.2"
+      }
+    },
+    "arch": "arm64",
+    "cores": 12,
+    "cpu": "Apple M6",
+    "date_utc": "2026-12-17T00:21:08Z",
+    "duration_s": 22,
+    "load_avg_1m_at_start": 2.99853515625,
+    "macos": "27.3",
+    "runs_per_app": 6
+  },
+  "metrics": {
+    "swiftui-fixed": {
+      "child_processes_max_incl_cli_probes": 5,
+      "helper_names_seen": [
+        "SetStoreUpdateService",
+        "colima",
+        "curl",
+        "limactl",
+        "lsof",
+        "ruby",
+        "sw_vers",
+        "system_profiler",
+        "vagrant",
+        "vmrun"
+      ],
+      "idle_cpu_pct_10_to_end": {
+        "max": 0.4,
+        "mean": 0.12,
+        "median": 0.06,
+        "min": 0.01,
+        "n": 6,
+        "stdev": 0.15
+      },
+      "mb_at_10s": {
+        "max": 80.5,
+        "mean": 70.13,
+        "median": 66.25,
+        "min": 63.1,
+        "n": 6,
+        "stdev": 8.04
+      },
+      "mb_main_at_10s": {
+        "max": 78.4,
+        "mean": 68.05,
+        "median": 64.2,
+        "min": 61,
+        "n": 6,
+        "stdev": 8.03
+      },
+      "mb_other_children_at_10s": {
+        "max": 2.1,
+        "mean": 2.1,
+        "median": 2.1,
+        "min": 2.1,
+        "n": 6,
+        "stdev": 0.0
+      },
+      "mb_peak": {
+        "max": 106,
+        "mean": 99.02,
+        "median": 98.9,
+        "min": 93.2,
+        "n": 6,
+        "stdev": 5.35
+      },
+      "mb_webkit_at_10s": {
+        "max": 0,
+        "mean": 0.0,
+        "median": 0.0,
+        "min": 0,
+        "n": 6,
+        "stdev": 0.0
+      },
+      "proc_ms": {
+        "max": 94,
+        "mean": 79.5,
+        "median": 77.5,
+        "min": 69,
+        "n": 6,
+        "stdev": 9.81
+      },
+      "quit_ms": {
+        "max": 15518,
+        "mean": 2652.67,
+        "median": 79.0,
+        "min": 73,
+        "n": 6,
+        "stdev": 6302.7
+      },
+      "runs_ok": 6,
+      "settle_ms": {
+        "max": 995,
+        "mean": 961.83,
+        "median": 968.5,
+        "min": 900,
+        "n": 6,
+        "stdev": 32.93
+      },
+      "webkit_helper_processes_max": 0,
+      "window_ms": {
+        "max": 352,
+        "mean": 248.33,
+        "median": 227.5,
+        "min": 211,
+        "n": 6,
+        "stdev": 53.81
+      }
+    },
+    "tauri": {
+      "child_processes_max_incl_cli_probes": 9,
+      "helper_names_seen": [
+        "",
+        "SetStoreUpdateService",
+        "colima",
+        "com.apple.WebKit.GPU",
+        "com.apple.WebKit.Networking",
+        "com.apple.WebKit.WebContent",
+        "com.apple.audio.SandboxHelper",
+        "curl",
+        "limactl",
+        "lsof",
+        "ruby",
+        "system_profiler",
+        "vagrant",
+        "vmrun"
+      ],
+      "idle_cpu_pct_10_to_end": {
+        "max": 0.67,
+        "mean": 0.37,
+        "median": 0.34,
+        "min": 0.15,
+        "n": 6,
+        "stdev": 0.19
+      },
+      "mb_at_10s": {
+        "max": 136.1,
+        "mean": 135.07,
+        "median": 135.4,
+        "min": 133.8,
+        "n": 6,
+        "stdev": 0.91
+      },
+      "mb_main_at_10s": {
+        "max": 60.5,
+        "mean": 59.25,
+        "median": 58.95,
+        "min": 58.2,
+        "n": 6,
+        "stdev": 0.97
+      },
+      "mb_other_children_at_10s": {
+        "max": 7.3,
+        "mean": 7.22,
+        "median": 7.2,
+        "min": 7.2,
+        "n": 6,
+        "stdev": 0.04
+      },
+      "mb_peak": {
+        "max": 233.6,
+        "mean": 227.73,
+        "median": 228.05,
+        "min": 221.7,
+        "n": 6,
+        "stdev": 4.51
+      },
+      "mb_webkit_at_10s": {
+        "max": 70.4,
+        "mean": 68.57,
+        "median": 68.95,
+        "min": 66.1,
+        "n": 6,
+        "stdev": 1.52
+      },
+      "proc_ms": {
+        "max": 90,
+        "mean": 82.83,
+        "median": 82.0,
+        "min": 79,
+        "n": 6,
+        "stdev": 3.76
+      },
+      "quit_ms": {
+        "max": 90,
+        "mean": 75.67,
+        "median": 75.0,
+        "min": 58,
+        "n": 6,
+        "stdev": 11.47
+      },
+      "runs_ok": 6,
+      "settle_ms": {
+        "max": 4875,
+        "mean": 2921.83,
+        "median": 3235.5,
+        "min": 971,
+        "n": 6,
+        "stdev": 1630.76
+      },
+      "webkit_helper_processes_max": 3,
+      "window_ms": {
+        "max": 230,
+        "mean": 220.5,
+        "median": 219.5,
+        "min": 213,
+        "n": 6,
+        "stdev": 6.66
+      }
+    }
+  }
+}
