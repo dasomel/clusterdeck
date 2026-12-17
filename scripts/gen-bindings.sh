@@ -17,6 +17,7 @@ cargo build --manifest-path "$ROOT/Cargo.toml" -p clusterdeck-ffi $PROFILE_FLAG 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 cargo run -q --manifest-path "$ROOT/Cargo.toml" -p clusterdeck-ffi --features bindgen --bin uniffi-bindgen -- \
   generate --library "$LIB" --language swift --out-dir "$TMP"
+mkdir -p "$PKG/Sources/ClusterDeckApp/Generated" "$PKG/Sources/ClusterDeckFFIFFI/include"
 cp "$TMP/ClusterDeckFFI.swift" "$PKG/Sources/ClusterDeckApp/Generated/ClusterDeckFFI.swift"
 cp "$TMP/ClusterDeckFFIFFI.h" "$PKG/Sources/ClusterDeckFFIFFI/include/ClusterDeckFFIFFI.h"
 echo "bindings ok -> $PKG ($LIB)"
