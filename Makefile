@@ -1,4 +1,4 @@
-.PHONY: help verify format fmt lint test swift-test build bindings dev release dmg clean evidence research-check
+.PHONY: help verify format fmt lint test swift-test swift-test-ci build bindings dev release dmg clean evidence research-check
 
 SWIFT_PKG := macos/ClusterDeckApp
 LIBDIR := $(CURDIR)/target/release
@@ -37,6 +37,14 @@ bindings:
 
 swift-test: bindings
 	swift test --package-path $(SWIFT_PKG) -Xlinker -L$(LIBDIR)
+
+# Swift tests with the same Xcode as CI (macos-15 image default: Xcode 16.4, Swift 6.1.x). A newer local
+# toolchain accepts code that CI's compiler rejects (e.g. non-Sendable generic results). Install it with
+# `xcodes install 16.4` (needs an Apple ID); override the path with CI_XCODE=/path/to/Xcode.app.
+CI_XCODE ?= /Applications/Xcode_16.4.app
+swift-test-ci:
+	@test -d "$(CI_XCODE)" || { echo "CI Xcode not found at $(CI_XCODE); see docs/CI.md" >&2; exit 1; }
+	DEVELOPER_DIR="$(CI_XCODE)/Contents/Developer" $(MAKE) swift-test
 
 build:
 	./scripts/build-app.sh --no-dmg
