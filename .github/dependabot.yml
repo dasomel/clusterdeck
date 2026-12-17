@@ -1,19 +1,28 @@
 version: 2
 updates:
-  - package-ecosystem: "npm"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-
+  # The Tauri/React shell and its npm toolchain were removed in the SwiftUI migration (ADR-0016),
+  # so there is no npm ecosystem or /src-tauri crate to track any more.
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # Project practice: only adopt releases that have been public for 14 days.
+    cooldown:
+      default-days: 14
+
+  - package-ecosystem: "swift"
+    directory: "/macos/ClusterDeckApp"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 14
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 14
