@@ -6,6 +6,8 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-22
+
 ### Changed
 
 - Replaced the Tauri 2 + React shell with a native **SwiftUI** app on a pure-Rust core
@@ -19,6 +21,7 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 
 ### Added
 
+- New app icon (glass card deck + cluster graph), rendered reproducibly by `scripts/gen-app-icon.sh`.
 - Menu-bar extra with per-cluster quick actions and a "Check for Updates…" app-menu item.
 
 ### Fixed
