@@ -10,7 +10,7 @@ ClusterDeck is designed for environments that are frequently created, deleted, o
 
 ClusterDeck is an **early MVP / source-first project**. The repository currently documents and implements the workstation-access flow around Profiles, SSH, bastion/ProxyJump, kubeconfig retrieval/normalization, and Kubernetes connectivity checks.
 
-Releases up to 0.9.2 (2026-11-25) are available as macOS `.dmg` artifacts; the release pipeline builds ad-hoc signed apps, so macOS shows an "unidentified developer" warning on first launch. ClusterDeck remains an early MVP for workstation access, VM inventory, and local runtime workflows; broad fleet management and a general Kubernetes administration console are outside its scope.
+Releases up to 0.10.0 (2026-12-22) are available as macOS `.dmg` artifacts; the release pipeline builds ad-hoc signed apps, so macOS shows an "unidentified developer" warning on first launch. ClusterDeck remains an early MVP for workstation access, VM inventory, and local runtime workflows; broad fleet management and a general Kubernetes administration console are outside its scope.
 
 ## What ClusterDeck Changes on Your Mac
 

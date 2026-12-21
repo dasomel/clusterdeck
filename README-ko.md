@@ -10,7 +10,7 @@ ClusterDeck은 VM과 Kubernetes 환경을 자주 생성·삭제·재생성하면
 
 ClusterDeck은 현재 **초기 MVP / 소스 중심 프로젝트**다. 저장소에서 확인되는 핵심 범위는 Profile, SSH, Bastion/ProxyJump, kubeconfig 가져오기·정규화, Kubernetes 연결 확인으로 이어지는 Workstation Access 흐름이다.
 
-0.9.2(2026-11-25)까지의 릴리스는 macOS `.dmg` 파일을 제공합니다. 앱은 ad-hoc 서명되어 있어 최초 실행 시 macOS에서 "unidentified developer" 경고가 표시됩니다. ClusterDeck은 workstation access, VM inventory, local runtime 작업을 위한 초기 MVP이며, 대규모 Fleet 관리와 일반적인 Kubernetes 관리자 콘솔은 범위에 포함되지 않습니다.
+0.10.0(2026-12-22)까지의 릴리스는 macOS `.dmg` 파일을 제공합니다. 앱은 ad-hoc 서명되어 있어 최초 실행 시 macOS에서 "unidentified developer" 경고가 표시됩니다. ClusterDeck은 workstation access, VM inventory, local runtime 작업을 위한 초기 MVP이며, 대규모 Fleet 관리와 일반적인 Kubernetes 관리자 콘솔은 범위에 포함되지 않습니다.
 
 ## ClusterDeck이 Mac에서 변경하는 것
 
