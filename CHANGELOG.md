@@ -10,6 +10,8 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 
 ### Changed
 
+- **Requires macOS 14 or later.** The SwiftUI app sets `LSMinimumSystemVersion` to 14.0; earlier
+  releases did not declare this requirement.
 - Replaced the Tauri 2 + React shell with a native **SwiftUI** app on a pure-Rust core
   (`crates/clusterdeck-core`), bridged by UniFFI (`crates/clusterdeck-ffi`). The Discovery →
   Bootstrap → SSH → kubeconfig → Verify workflow, all privileged operations and the profile/state
@@ -22,7 +24,7 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 ### Added
 
 - New app icon (glass card deck + cluster graph), rendered reproducibly by `scripts/gen-app-icon.sh`.
-- Menu-bar extra with per-cluster quick actions and a "Check for Updates…" app-menu item.
+- Menu-bar extra with per-cluster quick actions.
 
 ### Fixed
 
