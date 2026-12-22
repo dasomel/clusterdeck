@@ -24,13 +24,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
           BODY: |
-            See CHANGELOG.md for details, including known limitations.
+            See CHANGELOG.md for details, including known limitations. Requires macOS 14 or later.
 
             **Downloads:** `aarch64` is for Apple Silicon Macs, `x64` for Intel Macs.
 
             **Unsigned build (ad-hoc identity):** there is no Apple Developer ID certificate for
             this project yet, so macOS will show an "unidentified developer" warning on first
-            launch -- right-click the app and choose Open to run it anyway.
+            launch. On macOS 15 or later, try to open the app once, then click **Open Anyway** in
+            System Settings → Privacy & Security. On macOS 14, right-click the app and choose Open.
 
             **What ClusterDeck changes on your Mac:** it asks for macOS permission before
             touching anything outside `~/.clusterdeck/`, and only ever writes inside a clearly
