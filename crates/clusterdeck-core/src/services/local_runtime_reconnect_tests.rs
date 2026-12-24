@@ -27,6 +27,8 @@ struct Runner {
     /// `ssh-config` fails with this stderr for machines listed in `vagrant_failing` (all if empty).
     vagrant_stderr: Option<&'static str>,
     vagrant_failing: &'static [&'static str],
+    /// What a failing `ssh-config` still printed.
+    failing_stdout: &'static str,
     /// Commands run until their time limit, like a hung process under `SystemRunner`.
     vagrant_hangs: bool,
     ssh_hangs: bool,
@@ -74,7 +76,7 @@ impl CommandRunner for Runner {
                     self.vagrant_failing.is_empty() || self.vagrant_failing.contains(&target);
                 if let Some(stderr) = self.vagrant_stderr.filter(|_| failing) {
                     return Ok(CommandOutput {
-                        stdout: String::new(),
+                        stdout: self.failing_stdout.into(),
                         stderr: stderr.into(),
                         success: false,
                     });
@@ -361,6 +363,78 @@ async fn only_a_stopped_control_plane_blocks_a_multi_machine_profile() {
     );
 }
 
+fn vagrant_args(runner: &Runner) -> Vec<Vec<String>> {
+    let calls = runner.calls.lock().unwrap();
+    let vagrant = calls.iter().filter(|c| c.0 == "vagrant");
+    vagrant.map(|c| c.1.clone()).collect()
+}
+
+const TWO_BLOCKS: &str = "Host m\n  HostName 192.168.121.5\n  User vagrant\n  Port 22\n\nHost w\n  HostName 192.168.121.6\n  User vagrant\n  Port 22\n";
+
+#[tokio::test]
+async fn multi_machine_refresh_runs_one_ssh_config_for_the_project() {
+    let project = Project::new("batch");
+    let runner = Runner {
+        ssh_config: TWO_BLOCKS,
+        ..Runner::default()
+    };
+    let mut profile = two_hosts(&project, "m");
+    assert!(refresh_local_runtime_endpoint(&runner, &mut profile).await);
+    assert_eq!(profile.hosts[0].address, "192.168.121.5");
+    assert_eq!(profile.hosts[1].address, "192.168.121.6");
+    assert_eq!(vagrant_args(&runner), vec![vec!["ssh-config"]]);
+}
+
+#[tokio::test]
+async fn partial_project_output_asks_only_for_the_missing_hosts() {
+    let project = Project::new("partial");
+    let runner = Runner {
+        vagrant_stderr: Some(NOT_READY),
+        vagrant_failing: &["", "w"],
+        failing_stdout: "Host m\n  HostName 192.168.121.5\n  User vagrant\n  Port 22\n",
+        ..Runner::default()
+    };
+    // The project-wide call passes no machine, which the fake sees as "".
+    let mut profile = two_hosts(&project, "w");
+    let outcome = refresh_local_runtime_endpoint_detailed(&runner, &mut profile).await;
+    let EndpointRefresh::NotRunning(message) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(message.contains("vagrant up w"), "{message}");
+    assert_eq!(profile.hosts[0].address, "192.168.121.5");
+    assert_eq!(
+        vagrant_args(&runner),
+        vec![vec!["ssh-config"], vec!["ssh-config", "w"]]
+    );
+}
+
+#[tokio::test]
+async fn control_plane_matching_no_host_blocks_only_when_every_host_is_down() {
+    let project = Project::new("ghost");
+    let one_down = Runner {
+        ssh_config: "Host m\n  HostName 192.168.121.5\n  User vagrant\n  Port 22\n",
+        vagrant_stderr: Some(NOT_READY),
+        vagrant_failing: &["w"],
+        ..Runner::default()
+    };
+    let mut profile = two_hosts(&project, "ghost");
+    assert_eq!(
+        refresh_local_runtime_endpoint_detailed(&one_down, &mut profile).await,
+        EndpointRefresh::Updated
+    );
+
+    let all_down = Runner {
+        vagrant_stderr: Some(NOT_READY),
+        ..Runner::default()
+    };
+    let outcome =
+        refresh_local_runtime_endpoint_detailed(&all_down, &mut two_hosts(&project, "ghost")).await;
+    assert!(
+        matches!(outcome, EndpointRefresh::NotRunning(_)),
+        "{outcome:?}"
+    );
+}
+
 #[tokio::test]
 async fn renamed_host_falls_back_to_the_only_machine() {
     let project = Project::new("renamed");
@@ -387,6 +461,11 @@ async fn hung_vagrant_refresh_finishes_well_inside_the_connect_timeout() {
     refresh_local_runtime_endpoint(&hung_vagrant, &mut project.profile("renamed")).await;
     assert_eq!(hung_vagrant.calls.lock().unwrap().len(), 1);
     assert_eq!(started.elapsed(), Duration::from_secs(8));
+
+    // Several machines: the project-wide call, then the unreported hosts concurrently.
+    let started = tokio::time::Instant::now();
+    refresh_local_runtime_endpoint(&hung_vagrant, &mut two_hosts(&project, "m")).await;
+    assert_eq!(started.elapsed(), Duration::from_secs(16));
 
     // Two machines run concurrently; a hung probe is cut off at its own budget.
     let started = tokio::time::Instant::now();
@@ -455,4 +534,54 @@ fn control_plane_names_ignore_case_and_unrelated_servers() {
     ] {
         assert!(!is_control_plane_name(name), "{name}");
     }
+}
+
+#[tokio::test]
+async fn unsafe_machine_name_in_the_project_listing_is_ignored() {
+    let project = Project::new("unsafe-listed");
+    let runner = Runner {
+        ssh_config: "Host ../w\n  HostName 192.168.121.9\n  User vagrant\n  Port 22\n",
+        ..Runner::default()
+    };
+    let mut profile = two_hosts(&project, "m");
+    profile.hosts[1].name = "../w".into();
+    let before = profile.hosts[1].address.clone();
+    refresh_local_runtime_endpoint(&runner, &mut profile).await;
+    assert_eq!(profile.hosts[1].address, before);
+}
+
+/// The project-wide `ssh-config` and the guest probe hang; each per-host call answers with a
+/// loopback forward just before its limit.
+struct SlowestRunner;
+
+#[async_trait]
+impl CommandRunner for SlowestRunner {
+    async fn run(&self, bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+        Err(format!("unbounded run: {bin}"))
+    }
+
+    async fn run_bounded_with_env(
+        &self,
+        bin: &str,
+        args: &[String],
+        _env: &[(String, String)],
+        limits: CommandLimits,
+    ) -> Result<CommandOutput, String> {
+        if bin == "vagrant" && args.len() == 2 {
+            tokio::time::sleep(limits.timeout - Duration::from_millis(1)).await;
+            return ok(LOOPBACK_CONFIG);
+        }
+        tokio::time::sleep(limits.timeout).await;
+        Err("command timed out".into())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn all_hung_multi_machine_refresh_stays_within_22s() {
+    let project = Project::new("slowest");
+    let started = tokio::time::Instant::now();
+    refresh_local_runtime_endpoint(&SlowestRunner, &mut two_hosts(&project, "m")).await;
+    let elapsed = started.elapsed();
+    assert!(elapsed > Duration::from_secs(21), "{elapsed:?}");
+    assert!(elapsed <= Duration::from_secs(22), "{elapsed:?}");
 }

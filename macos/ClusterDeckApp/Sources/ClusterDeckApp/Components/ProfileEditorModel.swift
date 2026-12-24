@@ -225,10 +225,13 @@ final class ProfileEditorModel {
     }
 
     static func isControlPlaneName(_ name: String) -> Bool {
-        let lower = name.lowercased()
+        // ASCII only, like Rust's `to_ascii_lowercase` / `is_ascii_digit`.
+        let lower = String(String.UnicodeScalarView(name.unicodeScalars.map { c in
+            ("A"..."Z").contains(c) ? Unicode.Scalar(UInt8(c.value) + 32) : c
+        }))
         if lower.contains("master") || lower.contains("control") { return true }
         let words = lower.split { $0 == "-" || $0 == "_" }
-            .map { String($0.reversed().drop(while: \.isNumber).reversed()) }
+            .map { String($0.reversed().drop(while: { $0.isASCII && $0.isNumber }).reversed()) }
             .filter { !$0.isEmpty }
         return words.contains("cp")
             || (words.contains("server") && words.allSatisfy { ["server", "k3s", "k8s", "rke", "kube"].contains($0) })

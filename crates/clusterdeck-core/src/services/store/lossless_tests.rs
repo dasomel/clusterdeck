@@ -190,6 +190,7 @@ pub(super) fn op_create_from_environment(paths: &ClusterDeckPaths) -> Result<(),
     };
     let target = crate::services::inventory::apply::Target {
         vagrant_project_dir: None,
+        control_plane: None,
         id: "env-new".into(),
         name: "Env".into(),
         hosts: vec![host],

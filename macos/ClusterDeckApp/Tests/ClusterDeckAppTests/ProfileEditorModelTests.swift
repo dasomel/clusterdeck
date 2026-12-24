@@ -27,7 +27,7 @@ final class ProfileEditorModelTests: XCTestCase {
         for name in ["Master-1", "cp1", "server", "k3s-server-1"] {
             XCTAssertTrue(ProfileEditorModel.isControlPlaneName(name), name)
         }
-        for name in ["nfs-server", "db_server", "worker-1", "observer"] {
+        for name in ["nfs-server", "db_server", "worker-1", "observer", "cp\u{0661}", "server\u{00B2}"] {
             XCTAssertFalse(ProfileEditorModel.isControlPlaneName(name), name)
         }
     }

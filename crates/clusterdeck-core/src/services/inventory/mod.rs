@@ -19,7 +19,7 @@ use crate::services::process::{CommandLimits, CommandRunner};
 use crate::services::validate;
 pub use model::{DeleteKind, Inventory, Machine, ProviderStatus};
 pub use profile_sync::create_profile_from_environment;
-pub(crate) use profile_sync::probe_private_ip;
+pub(crate) use profile_sync::{probe_private_ip, ssh_probe};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CreateProfileOutcome {

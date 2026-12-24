@@ -44,6 +44,7 @@ impl Fixture {
         let target = Target {
             id: crate::services::inventory::identity::vagrant_profile_id(&project, "lab"),
             vagrant_project_dir: Some(project),
+            control_plane: None,
             name: "lab (Vagrant)".into(),
             hosts,
             local_runtime: None,
