@@ -37,7 +37,7 @@ struct CommandPalette: View {
                 .opacity(shown ? 1 : 0)
         }
         .onAppear {
-            withAnimation(.easeOut(duration: reduceMotion ? 0 : 0.12)) { shown = true }
+            withAnimation(CD.motion(reduce: reduceMotion)) { shown = true }
             // Deferred: the field cannot take focus during its first update.
             Task { @MainActor in focused = true }
         }
@@ -57,8 +57,10 @@ struct CommandPalette: View {
             searchField
             Rectangle().fill(CD.border).frame(height: 1)
             if items.isEmpty {
-                Text("No matches for “\(query)”").font(CD.Typo.body).foregroundStyle(CD.textSecondary)
-                    .frame(maxWidth: .infinity).padding(.vertical, CD.Space.s6)
+                CDEmptyState(systemImage: "magnifyingglass", title: "No matches for “\(query)”",
+                             description: "Try a cluster name, host or action.", compact: true) {
+                    Button("Clear search") { query = "" }.buttonStyle(.cdSecondaryCompact)
+                }
             } else {
                 list(items, selected: selected)
             }

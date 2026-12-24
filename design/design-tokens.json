@@ -16,7 +16,7 @@
     "textSecondary": { "value": "#cbd5e1", "cssVariable": "--of-color-text-secondary" },
     "textMuted": { "value": "#94a3b8", "cssVariable": "--of-color-text-muted" },
     "borderDefault": { "value": "#28374d", "cssVariable": "--of-color-border-default" },
-    "borderStrong": { "value": "#3e5270", "cssVariable": "--of-color-border-strong" },
+    "borderStrong": { "$comment": "Dark value is a ClusterDeck local override of the OpenForge snapshot, not an upstream token.", "value": "#506b94", "cssVariable": "--of-color-border-strong" },
     "accentPrimary": { "value": "#38bdf8", "cssVariable": "--of-color-accent-primary" },
     "accentContrast": { "value": "#031525", "cssVariable": "--of-color-accent-contrast" },
     "focusRing": { "value": "#38bdf8", "cssVariable": "--of-color-focus-ring" },

@@ -26,6 +26,18 @@ struct PatchRail: View {
         }
     }
 
+    /// Mini-rail marks differ by shape, not only color.
+    private static func miniGlyph(_ s: RailStepState) -> String {
+        switch s {
+        case .ok: "checkmark.circle.fill"
+        case .warn: "exclamationmark.triangle.fill"
+        case .fail: "xmark.circle.fill"
+        case .running: "arrow.triangle.2.circlepath"
+        case .idle: "circle"
+        case .skipped: "minus.circle"
+        }
+    }
+
     private func tooltip(_ s: RailStep) -> String { "\(s.label): \(s.state.rawValue)\(s.detail.map { " (\($0))" } ?? "")" }
 
     var body: some View {
@@ -33,12 +45,14 @@ struct PatchRail: View {
         case .mini:
             HStack(spacing: 0) {
                 ForEach(Array(steps.enumerated()), id: \.element.id) { idx, step in
-                    Circle().fill(Self.color(step.state)).frame(width: 8, height: 8).help(tooltip(step))
+                    Image(systemName: Self.miniGlyph(step.state)).font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(Self.color(step.state)).frame(width: 10, height: 10).help(tooltip(step))
                     if idx < steps.count - 1 { Rectangle().fill(CD.border).frame(width: 8, height: 1) }
                 }
             }
             .accessibilityElement()
-            .accessibilityLabel("Workflow: " + steps.map { "\($0.label) \($0.state.rawValue)" }.joined(separator: ", "))
+            .accessibilityLabel(AccessibilityText.rail(steps))
+            .cdMotion(steps)
         case .full:
             HStack(alignment: .top, spacing: 0) {
                 ForEach(steps) { step in
@@ -60,11 +74,13 @@ struct PatchRail: View {
                     }
                     .frame(maxWidth: .infinity)
                     .help(tooltip(step))
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(AccessibilityText.railStep(step))
                 }
             }
             .padding(.vertical, CD.Space.s2)
             .background(alignment: .top) { Rectangle().fill(CD.border).frame(height: 1).padding(.top, 22).padding(.horizontal, 40) }
+            .cdMotion(steps)
         }
     }
 }

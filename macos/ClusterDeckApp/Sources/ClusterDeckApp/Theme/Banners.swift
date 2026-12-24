@@ -20,8 +20,9 @@ struct StatusBannerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CD.Space.s2) {
             HStack {
-                Image(systemName: icon).foregroundStyle(color)
+                Image(systemName: icon).foregroundStyle(color).accessibilityHidden(true)
                 Text(message.title).font(CD.Typo.ui(CD.Typo.md, weight: .semibold)).foregroundStyle(CD.textPrimary)
+                    .accessibilityLabel(AccessibilityText.banner(message.type, message.title))
                 Spacer()
                 Text(message.time).font(CD.Typo.mono(CD.Typo.xs)).foregroundStyle(CD.textTertiary)
                 Button(action: onDismiss) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
@@ -59,6 +60,7 @@ struct CDInlineBanner: View {
         Text(text).font(CD.Typo.caption)
             .foregroundStyle(kind == .error ? CD.danger : CD.warning)
             .padding(CD.Space.s2)
+            .accessibilityLabel(AccessibilityText.banner(kind, text))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(kind == .error ? CD.dangerSoft : CD.warningSoft, in: RoundedRectangle(cornerRadius: CD.Radius.md))
     }
@@ -72,17 +74,22 @@ struct StatusDock: View {
     @Environment(ClusterSessionsStore.self) private var sessions
 
     var body: some View {
-        if let message = status.statusMessage {
-            StatusBannerView(message: message, onDismiss: { status.clearStatus() }, onAction: { action in
-                guard let id = message.profileId, let profile = profiles.profiles.first(where: { $0.id == id }) else { return }
-                profiles.select(id)
-                section.setSection(.clusters)
-                Task {
-                    if await sessions.perform(action, on: profile) { section.focusConnectFor = id }
-                }
-            }, isDisabled: { sessions.isBlocked($0, profileId: message.profileId) })
-            .padding(.horizontal, CD.Space.s5).padding(.top, CD.Space.s2)
+        // A stack that outlives the message, so the banner can animate out as well as in.
+        VStack(spacing: 0) {
+            if let message = status.statusMessage {
+                StatusBannerView(message: message, onDismiss: { status.clearStatus() }, onAction: { action in
+                    guard let id = message.profileId, let profile = profiles.profiles.first(where: { $0.id == id }) else { return }
+                    profiles.select(id)
+                    section.setSection(.clusters)
+                    Task {
+                        if await sessions.perform(action, on: profile) { section.focusConnectFor = id }
+                    }
+                }, isDisabled: { sessions.isBlocked($0, profileId: message.profileId) })
+                .padding(.horizontal, CD.Space.s5).padding(.top, CD.Space.s2)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
+        .cdMotion(status.statusMessage)
     }
 }
 

@@ -20,10 +20,8 @@ struct NavRail: View {
             }
             .foregroundStyle(active ? CD.accent : CD.textSecondary)
             .padding(.horizontal, CD.Space.s3).frame(height: 30)
-            .background(active ? CD.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: CD.Radius.md))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CDRowButtonStyle(fill: active ? CD.accentSoft : .clear))
         .help("\(s.label) (\(s.shortcutHint))")
         .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
     }

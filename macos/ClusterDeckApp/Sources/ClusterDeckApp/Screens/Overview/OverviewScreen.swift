@@ -77,7 +77,7 @@ struct OverviewScreen: View {
                     .accessibilityLabel("Add cluster")
                 }
                 if profiles.profiles.isEmpty {
-                    CDEmptyState(title: "No clusters yet", description: "Detect VMs running on this Mac, or add one by hand.") {
+                    CDEmptyState(systemImage: "network", title: "No clusters yet", description: "Detect VMs running on this Mac, or add one by hand.") {
                         Button("Detect local VMs") { onNavigate(.infrastructure) }.buttonStyle(.cdPrimary)
                         Button("Add cluster manually") { onAddCluster() }.buttonStyle(.cdSecondary)
                     }

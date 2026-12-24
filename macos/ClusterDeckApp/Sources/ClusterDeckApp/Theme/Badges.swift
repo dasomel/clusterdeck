@@ -70,6 +70,7 @@ struct CDPill: View {
         HStack(spacing: 4) {
             Image(systemName: systemImage ?? variant.systemImage)
                 .font(.system(size: variant.normalized == .idle || variant.normalized == .skipped ? 7 : 10, weight: .semibold))
+                .accessibilityHidden(true)
             Text(text).font(CD.Typo.ui(CD.Typo.xs, weight: .medium))
         }
         .foregroundStyle(variant.color)
@@ -106,6 +107,6 @@ struct CDCountBadge: View {
             .foregroundStyle(CD.accentContrast)
             .padding(.horizontal, 6).padding(.vertical, 1)
             .background(CD.accent, in: Capsule())
-            .accessibilityLabel("\(count) items need attention")
+            .accessibilityLabel(AccessibilityText.attentionCount(count))
     }
 }

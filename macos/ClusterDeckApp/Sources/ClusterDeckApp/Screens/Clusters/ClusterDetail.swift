@@ -35,22 +35,28 @@ struct ClusterDetail: View {
                 focusConnect: isVisible && (autoFocusConnect || session.wantsPasswordFocus),
                 onFocused: { section.focusConnectFor = nil; session.wantsPasswordFocus = false })
 
-            if let notice = session.status?.recreated ?? session.lastResult?.verification?.recreated {
-                RecreateNoticeBanner(profileId: profile.id, name: profile.name, notice: notice)
-                    .id(profile.id)
-            }
+            // Motion is scoped to this container so header, tabs and tab content never animate with it.
+            VStack(alignment: .leading, spacing: CD.Space.s3) {
+                if let notice = session.status?.recreated ?? session.lastResult?.verification?.recreated {
+                    RecreateNoticeBanner(profileId: profile.id, name: profile.name, notice: notice)
+                        .id(profile.id)
+                }
 
-            PatchRail(steps: Rail.derive(profile: profile, lastResult: session.lastResult, status: session.status,
-                                         activity: session.activity, progress: session.progress),
-                      variant: .full)
+                PatchRail(steps: Rail.derive(profile: profile, lastResult: session.lastResult, status: session.status,
+                                             activity: session.activity, progress: session.progress),
+                          variant: .full)
 
-            if let started = session.connectStartedAt {
-                ConnectProgressLine(profile: profile, started: started, current: session.progress.last)
-            }
+                if let started = session.connectStartedAt {
+                    ConnectProgressLine(profile: profile, started: started, current: session.progress.last)
+                }
 
-            if session.busy || !session.progress.isEmpty {
-                ActivityDrawer(events: session.progress, running: session.busy, open: $session.activityOpen)
+                if session.busy || !session.progress.isEmpty {
+                    ActivityDrawer(events: session.progress, running: session.busy, open: $session.activityOpen)
+                        .transition(.opacity)
+                }
             }
+            .cdMotion(session.busy || !session.progress.isEmpty)
+            .cdMotion(session.status?.recreated ?? session.lastResult?.verification?.recreated)
 
             CDTabBar(tabs: Self.tabs, selection: $session.tab)
 
@@ -112,10 +118,11 @@ struct ClusterDetail: View {
                 onResolveConflicts: { session.openConflictResolver() },
                 onOpenUrl: { url in Task { await session.openUrl(url) } })
         case "trust":
-            TrustTab(caViews: session.caViews, caActionBusy: session.caActionBusy, caRemoveBusy: session.caRemoveBusy,
+            TrustTab(caViews: session.caViews, scanning: session.discoveringEndpoints,
+                     onScan: { Task { await session.discoverEndpoints() } }, caActionBusy: session.caActionBusy, caRemoveBusy: session.caRemoveBusy,
                      onTrust: { await session.trustCa($0) }, onRemove: { await session.removeCa($0) })
         case "kubeconfig":
-            KubeconfigTab(profile: profile, merging: session.merging,
+            KubeconfigTab(profile: profile, merging: session.merging, onEdit: onEdit,
                           onMerge: { await session.mergeKubeconfig() }, onManage: onNavigateToKubeconfig)
         default:
             NodesTab(profile: profile, lastResult: session.lastResult, hostsStatus: session.hostsStatus,

@@ -8,6 +8,7 @@ struct ContextsTab: View {
 
     @Environment(\.api) private var api
     @Environment(StatusStore.self) private var status
+    @Environment(SectionStore.self) private var section
     @State private var contextToDelete: String?
     @State private var actionBusy = false
     @State private var showRaw = false
@@ -117,8 +118,10 @@ struct ContextsTab: View {
                 }
             }
             if cfg.contexts.isEmpty {
-                Text("No contexts found in ~/.kube/config").font(CD.Typo.body).foregroundStyle(CD.textTertiary)
-                    .frame(maxWidth: .infinity).padding(CD.Space.s4)
+                CDEmptyState(systemImage: "helm", title: "No contexts in ~/.kube/config",
+                             description: "Merge a cluster’s kubeconfig from its Kubeconfig tab.", compact: true) {
+                    Button("Go to Clusters") { section.setSection(.clusters) }.buttonStyle(.cdSecondaryCompact)
+                }
             }
         }
         .accessibilityLabel("Kubernetes Contexts")

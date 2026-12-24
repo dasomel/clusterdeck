@@ -212,7 +212,7 @@ struct EndpointsTab: View {
                 .font(CD.Typo.ui(CD.Typo.xs, weight: .semibold)).foregroundStyle(CD.textTertiary)
         } content: {
             if endpoints.isEmpty {
-                CDEmptyState(title: "No endpoints scanned yet.",
+                CDEmptyState(systemImage: "point.3.connected.trianglepath.dotted", title: "No endpoints scanned yet",
                              description: "Scan the cluster for Ingress, APISIX, and Gateway API services to map them.") {
                     Button("Scan endpoints", action: onScan).buttonStyle(.cdSecondaryCompact).disabled(discoveringEndpoints)
                 }

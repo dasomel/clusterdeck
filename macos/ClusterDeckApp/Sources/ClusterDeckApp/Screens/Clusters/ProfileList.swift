@@ -23,9 +23,10 @@ struct ProfileList: View {
             .padding(.horizontal, CD.Space.s3).padding(.vertical, CD.Space.s2)
 
             if profiles.isEmpty {
-                Text("No clusters yet. Add one to get started.")
-                    .font(CD.Typo.caption).foregroundStyle(CD.textTertiary)
-                    .multilineTextAlignment(.center).padding(CD.Space.s3)
+                CDEmptyState(systemImage: "network", title: "No clusters yet",
+                             description: "Add a cluster to connect to it.", compact: true) {
+                    Button("Add cluster", action: onAdd).buttonStyle(.cdSecondaryCompact)
+                }
                 Spacer(minLength: 0)
             } else {
                 List(selection: Binding(get: { selectedId }, set: { if let id = $0 { onSelect(id) } })) {
@@ -71,8 +72,11 @@ private struct ClustersProfileRow: View {
                 if let steps { PatchRail(steps: steps, variant: .mini) }
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 2).padding(.horizontal, CD.Space.s1)
+        // Selected rows keep the native sidebar highlight.
+        .background(hovering && !selected ? CD.hoverRow : Color.clear, in: RoundedRectangle(cornerRadius: CD.Radius.md))
         .contentShape(Rectangle())
+        .cdMotion(hovering)
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Edit") { onEdit() }

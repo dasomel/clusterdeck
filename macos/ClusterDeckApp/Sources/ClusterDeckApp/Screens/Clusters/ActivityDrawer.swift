@@ -17,6 +17,9 @@ struct ActivityDrawer: View {
                             .rotationEffect(.degrees(open ? 90 : 0))
                         Text("Activity").font(CD.Typo.ui(CD.Typo.sm, weight: .semibold))
                         if !open, let last = events.last {
+                            Image(systemName: Self.glyph(last.state)).font(.system(size: 10))
+                                .foregroundStyle(Self.color(last.state))
+                                .accessibilityLabel(AccessibilityText.progressState(last.state))
                             Text(last.message).font(CD.Typo.mono(CD.Typo.xs)).foregroundStyle(Self.color(last.state))
                                 .lineLimit(1).truncationMode(.middle)
                         }
@@ -59,8 +62,10 @@ struct ActivityDrawer: View {
                         if let seq { proxy.scrollTo(seq, anchor: .bottom) }
                     }
                 }
+                .transition(.opacity)
             }
         }
+        .cdMotion(open)
         .background(CD.bgSunken, in: RoundedRectangle(cornerRadius: CD.Radius.md))
         .overlay(RoundedRectangle(cornerRadius: CD.Radius.md).stroke(CD.border, lineWidth: 1))
     }
@@ -74,15 +79,27 @@ struct ActivityDrawer: View {
         }
     }
 
+    /// State is carried by shape as well as color.
+    static func glyph(_ state: ProgressState) -> String {
+        switch state {
+        case .running: "arrow.triangle.2.circlepath"
+        case .ok: "checkmark"
+        case .warn: "exclamationmark.triangle"
+        case .failed: "xmark"
+        }
+    }
+
     private func row(_ event: ProgressEvent) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: CD.Space.s2) {
             Text(event.timeText).foregroundStyle(CD.textTertiary)
+            Image(systemName: Self.glyph(event.state)).foregroundStyle(Self.color(event.state)).frame(width: 14)
+                .accessibilityHidden(true)
             Image(systemName: event.step.systemImage).foregroundStyle(Self.color(event.state)).frame(width: 14)
             Text(event.message).foregroundStyle(event.state == .running ? CD.textSecondary : Self.color(event.state))
                 .textSelection(.enabled)
         }
         .font(CD.Typo.mono(CD.Typo.xs))
         .accessibilityElement(children: .combine)
-        .accessibilityValue(event.state.rawValue)
+        .accessibilityValue(AccessibilityText.progressState(event.state))
     }
 }
