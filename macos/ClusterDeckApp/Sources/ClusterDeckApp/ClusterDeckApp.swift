@@ -38,7 +38,11 @@ struct ClusterDeckMain: App {
             CommandGroup(after: .appInfo) {
                 Button(stores.updates.menuTitle) { Task { await stores.updates.checkInteractively() } }
             }
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("New Cluster") { stores.section.requestNewCluster() }
+                    .keyboardShortcut("n", modifiers: .command)
+                    .disabled(stores.section.section != .clusters)
+            }
             CommandMenu("Go") {
                 ForEach(Array(AppSection.allCases.enumerated()), id: \.element) { idx, s in
                     Button(s.label) { stores.section.setSection(s) }
@@ -47,10 +51,6 @@ struct ClusterDeckMain: App {
                 Divider()
                 Button("Refresh") {
                     stores.status.clearStatus()
-                    Task {
-                        await stores.profiles.reload()
-                        await stores.inventory.refresh()
-                    }
                     stores.section.requestRefresh()
                 }
                 .keyboardShortcut("r", modifiers: .command)

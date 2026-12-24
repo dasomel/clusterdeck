@@ -12,6 +12,7 @@ struct ClusterDetail: View {
     @Environment(\.api) private var api
     @Environment(ProfilesStore.self) private var profiles
     @Environment(StatusStore.self) private var banner
+    @Environment(SectionStore.self) private var section
     @State private var session = ClusterSession()
     @State private var tab = "nodes"
 
@@ -66,6 +67,7 @@ struct ClusterDetail: View {
             session.setProfile(profile)
             await session.load()
         }
+        .onChange(of: section.refreshToken(for: .clusters)) { Task { await session.load() } }
         .onChange(of: profiles.trustVersion[profile.id] ?? 0, initial: true) { _, v in
             if v > 0 { Task { await session.refreshCaViews() } }
         }

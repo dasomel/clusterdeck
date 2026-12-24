@@ -68,6 +68,38 @@ final class StoreTests: XCTestCase {
         XCTAssertFalse(b.isBusy("k"))
     }
 
+    func testRefreshReachesOnlyTheVisibleSection() {
+        let sec = SectionStore(defaults: UserDefaults(suiteName: "clusterdeck.tests.\(UUID())")!)
+        for target in AppSection.allCases {
+            sec.setSection(target)
+            let before = AppSection.allCases.map(sec.refreshToken(for:))
+            sec.requestRefresh()
+            for (s, old) in zip(AppSection.allCases, before) {
+                XCTAssertEqual(sec.refreshToken(for: s), s == target ? old + 1 : old, "\(s) while \(target) is visible")
+            }
+        }
+    }
+
+    func testSwitchingSectionsDoesNotReplayRefresh() {
+        let sec = SectionStore(defaults: UserDefaults(suiteName: "clusterdeck.tests.\(UUID())")!)
+        sec.requestRefresh()
+        let clusters = sec.refreshToken(for: .clusters)
+        sec.setSection(.kubeconfig)
+        sec.setSection(.clusters)
+        XCTAssertEqual(sec.refreshToken(for: .clusters), clusters)
+        XCTAssertEqual(sec.refreshToken(for: .kubeconfig), 0)
+    }
+
+    func testNewClusterOnlyOnClusters() {
+        let sec = SectionStore(defaults: UserDefaults(suiteName: "clusterdeck.tests.\(UUID())")!)
+        for target in AppSection.allCases {
+            sec.setSection(target)
+            let before = sec.newClusterToken
+            sec.requestNewCluster()
+            XCTAssertEqual(sec.newClusterToken, target == .clusters ? before + 1 : before, "\(target)")
+        }
+    }
+
     func testSectionAndThemePersistence() {
         let d = UserDefaults(suiteName: "clusterdeck.tests.\(UUID())")!
         let sec = SectionStore(defaults: d)

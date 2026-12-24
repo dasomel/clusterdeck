@@ -7,6 +7,7 @@ struct KubeconfigScreen: View {
     @Environment(\.api) private var api
     @Environment(StatusStore.self) private var status
     @Environment(ProfilesStore.self) private var profilesStore
+    @Environment(SectionStore.self) private var section
     @State private var model = KubeconfigModel()
     @State private var activeTab = "contexts"
 
@@ -35,7 +36,6 @@ struct KubeconfigScreen: View {
                     Task { await reload() }
                 }
                 .disabled(model.loading)
-                .keyboardShortcut("r", modifiers: .command)
             }
 
             ScrollView {
@@ -59,5 +59,6 @@ struct KubeconfigScreen: View {
         .background(CD.bg)
         // The screen stays mounted while hidden; refetch on show so ~/.kube/config details are not stale.
         .task(id: isVisible) { if isVisible { await reload() } }
+        .onChange(of: section.refreshToken(for: .kubeconfig)) { Task { await reload() } }
     }
 }
