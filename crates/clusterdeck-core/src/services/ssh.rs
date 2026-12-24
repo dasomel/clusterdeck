@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use crate::services::config::{AuthMode, Bastion, Host};
-use crate::services::process::{CommandOutput, CommandRunner};
+use crate::services::process::{CommandLimits, CommandOutput, CommandRunner};
 use crate::services::validate::{is_safe_known_hosts_path, is_safe_ssh_identifier};
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -49,6 +49,17 @@ fn push_connection_options(args: &mut Vec<String>, host: &Host) {
     }
 }
 
+/// W2A-D1: BatchMode connections also carry a keepalive and a single connection attempt.
+/// Reason: an established session to a hung VM must die on its own instead of waiting forever.
+/// Cost: a link silent for ~10s (ServerAliveInterval x CountMax) is dropped. The handshake itself
+/// is not covered by keepalives, so `run_with_host_key_retry` also bounds each process (W2A-D2).
+/// Escape hatch: raise CountMax here; a user's ssh_config cannot override command-line options.
+const BATCH_KEEPALIVE_OPTIONS: [&str; 3] = [
+    "ServerAliveInterval=5",
+    "ServerAliveCountMax=2",
+    "ConnectionAttempts=1",
+];
+
 /// Quotes one ProxyCommand word. OpenSSH expands `%` tokens in ProxyCommand and then runs it via
 /// `/bin/sh -c`, so a profile value reaching it must be `%`-escaped and single-quoted --
 /// `is_safe_ssh_identifier` does not exclude shell metacharacters (`;`, `$`, spaces). `-i` still
@@ -75,6 +86,10 @@ fn push_bastion_proxy_command(args: &mut Vec<String>, b: &Bastion) {
         "-p".to_string(),
         b.port.to_string(),
     ];
+    for option in BATCH_KEEPALIVE_OPTIONS {
+        words.push("-o".to_string());
+        words.push(option.to_string());
+    }
     if let Some(identity) = b.identity_file.as_deref().filter(|i| !i.is_empty()) {
         // IdentitiesOnly keeps agent keys from exhausting the bastion's MaxAuthTries before the
         // configured key is offered.
@@ -121,7 +136,73 @@ pub fn push_password_auth_options(args: &mut Vec<String>) {
 /// 30s comfortably covers both even with a slow remote.
 const PASSWORD_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Same as `run_with_host_key_retry`, bounded by `PASSWORD_AUTH_TIMEOUT`. `SystemRunner`
+/// W2A-D2: upper bound per key-auth ssh process, direct and through a bastion (two handshakes).
+/// Reason: TCP can be open while the banner/kex of a hung VM never completes. Cost: a healthy
+/// but slower host is reported as hung. Escape hatch: raise these constants.
+const DIRECT_SSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const BASTION_SSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The error `CommandRunner::run_bounded` implementations return when their limit expires.
+const RUNNER_TIMEOUT_ERROR: &str = "command timed out";
+
+fn handshake_timeout_message(host: &Host, bastion: Option<&Bastion>) -> String {
+    let via = if bastion.is_some() {
+        " (or its bastion is unresponsive)"
+    } else {
+        ""
+    };
+    format!(
+        "SSH to {} timed out during the handshake — the VM may be hung (high CPU){via}; try restarting it",
+        host.name
+    )
+}
+
+/// OpenSSH's own wording for a stalled banner/kex or an unanswered keepalive. A plain TCP
+/// "Operation timed out" (host down) is deliberately not matched.
+fn is_hung_ssh_stderr(stderr: &str) -> bool {
+    stderr.contains("timed out during banner exchange")
+        || (stderr.contains("Timeout, server ") && stderr.contains("not responding"))
+}
+
+fn map_hung_output(
+    result: Result<CommandOutput, String>,
+    host: &Host,
+    bastion: Option<&Bastion>,
+) -> Result<CommandOutput, String> {
+    match result {
+        Ok(out) if !out.success && is_hung_ssh_stderr(&out.stderr) => {
+            Err(handshake_timeout_message(host, bastion))
+        }
+        other => other,
+    }
+}
+
+/// One process, killed after `limit`. The outer `timeout` also covers runners whose
+/// `run_bounded` ignores limits.
+async fn run_once(
+    runner: &dyn CommandRunner,
+    bin: &str,
+    args: &[String],
+    env: &[(String, String)],
+    limit: std::time::Duration,
+) -> Result<CommandOutput, String> {
+    let limits = CommandLimits {
+        timeout: limit,
+        ..CommandLimits::default()
+    };
+    let run = async {
+        if env.is_empty() {
+            runner.run_bounded(bin, args, limits).await
+        } else {
+            runner.run_bounded_with_env(bin, args, env, limits).await
+        }
+    };
+    tokio::time::timeout(limit, run)
+        .await
+        .unwrap_or_else(|_| Err(RUNNER_TIMEOUT_ERROR.to_string()))
+}
+
+/// Same as `run_with_host_key_retry`, bounded overall by `PASSWORD_AUTH_TIMEOUT`. `SystemRunner`
 /// constructs its child processes with `kill_on_drop(true)` (see `services/process.rs`), so
 /// timing out here actually terminates the hung child rather than leaving it running.
 pub async fn run_with_host_key_retry_timed(
@@ -132,18 +213,16 @@ pub async fn run_with_host_key_retry_timed(
     host: &Host,
     bastion: Option<&Bastion>,
 ) -> Result<CommandOutput, String> {
-    match tokio::time::timeout(
-        PASSWORD_AUTH_TIMEOUT,
-        run_with_host_key_retry(runner, bin, args, env, host, bastion),
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => Err(format!(
-            "{bin} timed out after {}s (likely waiting on an unexpected prompt)",
-            PASSWORD_AUTH_TIMEOUT.as_secs()
-        )),
+    let attempt = run_attempts(runner, bin, args, env, host, bastion, PASSWORD_AUTH_TIMEOUT);
+    match tokio::time::timeout(PASSWORD_AUTH_TIMEOUT, attempt).await {
+        Ok(Err(e)) if e == RUNNER_TIMEOUT_ERROR => {}
+        Ok(result) => return map_hung_output(result, host, bastion),
+        Err(_) => {}
     }
+    Err(format!(
+        "{bin} timed out after {}s (likely waiting on an unexpected prompt or a hung VM)",
+        PASSWORD_AUTH_TIMEOUT.as_secs()
+    ))
 }
 
 pub fn build_ssh_target_args(
@@ -152,6 +231,10 @@ pub fn build_ssh_target_args(
     extra: &[&str],
 ) -> Vec<String> {
     let mut args = vec!["-o".to_string(), "BatchMode=yes".to_string()];
+    for option in BATCH_KEEPALIVE_OPTIONS {
+        args.push("-o".to_string());
+        args.push(option.to_string());
+    }
     push_connection_options(&mut args, host);
 
     if let Some(b) = bastion {
@@ -269,10 +352,10 @@ pub async fn prune_stale_host_keys(
     }
 }
 
-/// Runs `bin` (via `run_with_env` when `env` is non-empty, otherwise plain `run`) and, if it
-/// fails with a changed-host-key error, prunes the stale known_hosts entry and retries exactly
-/// once. Recreated VMs frequently reuse addresses, so a changed host key is an expected
-/// condition here, not an attack signal.
+/// Runs `bin` and, if it fails with a changed-host-key error, prunes the stale known_hosts entry
+/// and retries exactly once. Recreated VMs frequently reuse addresses, so a changed host key is
+/// an expected condition here, not an attack signal. Each attempt is bounded (W2A-D2) and a
+/// hung handshake becomes `handshake_timeout_message`.
 pub async fn run_with_host_key_retry(
     runner: &dyn CommandRunner,
     bin: &str,
@@ -281,20 +364,32 @@ pub async fn run_with_host_key_retry(
     host: &Host,
     bastion: Option<&Bastion>,
 ) -> Result<CommandOutput, String> {
-    let mut output = if env.is_empty() {
-        runner.run(bin, args).await
+    let limit = if bastion.is_some() {
+        BASTION_SSH_TIMEOUT
     } else {
-        runner.run_with_env(bin, args, env).await
+        DIRECT_SSH_TIMEOUT
     };
+    match run_attempts(runner, bin, args, env, host, bastion, limit).await {
+        Err(e) if e == RUNNER_TIMEOUT_ERROR => Err(handshake_timeout_message(host, bastion)),
+        result => map_hung_output(result, host, bastion),
+    }
+}
+
+async fn run_attempts(
+    runner: &dyn CommandRunner,
+    bin: &str,
+    args: &[String],
+    env: &[(String, String)],
+    host: &Host,
+    bastion: Option<&Bastion>,
+    limit: std::time::Duration,
+) -> Result<CommandOutput, String> {
+    let mut output = run_once(runner, bin, args, env, limit).await;
 
     if let Ok(ref out) = output {
         if !out.success && is_host_key_changed_error(&out.stderr) {
             prune_stale_host_keys(runner, host, bastion, &out.stderr).await;
-            output = if env.is_empty() {
-                runner.run(bin, args).await
-            } else {
-                runner.run_with_env(bin, args, env).await
-            };
+            output = run_once(runner, bin, args, env, limit).await;
         }
     }
 
@@ -718,7 +813,7 @@ mod tests {
         push_bastion_proxy_command(&mut args, &bastion);
         assert_eq!(
             args[1],
-            r"ProxyCommand=ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -p 22 -o IdentitiesOnly=yes -i '/k/$(id)' -W '[%h]:%p' -- 'o'\''k%%h@h;touch /tmp/x'"
+            r"ProxyCommand=ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -p 22 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -o ConnectionAttempts=1 -o IdentitiesOnly=yes -i '/k/$(id)' -W '[%h]:%p' -- 'o'\''k%%h@h;touch /tmp/x'"
         );
     }
 
@@ -1291,5 +1386,82 @@ Host key verification failed.
         assert!(!is_auth_failure_error(
             "sudo: cat: /etc/kubernetes/admin.conf: Permission denied"
         ));
+    }
+
+    #[test]
+    fn batch_mode_argv_carries_keepalive_and_host_key_options_on_both_hops() {
+        let bastion = Bastion {
+            name: "b".into(),
+            address: "10.0.0.10".into(),
+            port: 22,
+            user: "ubuntu".into(),
+            identity_file: None,
+        };
+        let args = build_ssh_target_args(&host(), Some(&bastion), &["true"]);
+        let proxy = args
+            .iter()
+            .find(|a| a.starts_with("ProxyCommand="))
+            .unwrap();
+        for option in [
+            "BatchMode=yes",
+            "StrictHostKeyChecking=accept-new",
+            "ServerAliveInterval=5",
+            "ServerAliveCountMax=2",
+            "ConnectionAttempts=1",
+        ] {
+            assert!(args.contains(&option.to_string()), "{option}: {args:?}");
+            assert!(proxy.contains(option), "{option}: {proxy}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn key_probe_against_a_hung_vm_fails_within_the_bound() {
+        let started = tokio::time::Instant::now();
+        let result = probe_key_auth(&HangingRunner, &host(), None).await;
+        assert!(!result.reachable);
+        assert_eq!(result.detail, handshake_timeout_message(&host(), None));
+        assert_eq!(started.elapsed(), DIRECT_SSH_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bastion_key_probe_gets_the_larger_bound() {
+        let bastion = Bastion {
+            name: "b".into(),
+            address: "10.0.0.10".into(),
+            port: 22,
+            user: "ubuntu".into(),
+            identity_file: None,
+        };
+        let started = tokio::time::Instant::now();
+        let result = probe_key_auth(&HangingRunner, &host(), Some(&bastion)).await;
+        assert!(result.detail.contains("bastion"), "{}", result.detail);
+        assert_eq!(started.elapsed(), BASTION_SSH_TIMEOUT);
+    }
+
+    struct StderrRunner(&'static str);
+
+    #[async_trait]
+    impl CommandRunner for StderrRunner {
+        async fn run(&self, _bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+            Ok(CommandOutput {
+                stdout: String::new(),
+                stderr: self.0.to_string(),
+                success: false,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn banner_and_keepalive_stderr_map_to_the_hung_vm_message() {
+        for stderr in [
+            "Connection timed out during banner exchange",
+            "Timeout, server 192.0.2.10 not responding.",
+        ] {
+            let result = probe_key_auth(&StderrRunner(stderr), &host(), None).await;
+            assert_eq!(result.detail, handshake_timeout_message(&host(), None));
+        }
+        let down = "ssh: connect to host 192.0.2.10 port 22: Operation timed out";
+        let result = probe_key_auth(&StderrRunner(down), &host(), None).await;
+        assert_eq!(result.detail, down);
     }
 }

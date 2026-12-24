@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::services::app_settings::{self, AppKind};
@@ -75,20 +76,44 @@ async fn load_profile_fresh(
 ) -> Result<Profile, String> {
     load_profile_refreshed(runner, paths, profile_id)
         .await
+        .map_err(RefreshError::into_message)
         .map(|(profile, _)| profile)
 }
 
 /// `load_profile_fresh` for commands whose next step is SSH to the VM: a `local_runtime` VM that
 /// is not Running fails fast with a start hint instead of connecting to its stale port (#165).
-/// A refresh that merely failed or timed out keeps the previous behavior.
 async fn load_profile_running(
     runner: &dyn CommandRunner,
     paths: &ClusterDeckPaths,
     profile_id: &str,
 ) -> Result<Profile, String> {
-    match load_profile_refreshed(runner, paths, profile_id).await? {
+    match load_profile_refreshed(runner, paths, profile_id)
+        .await
+        .map_err(RefreshError::into_message)?
+    {
         (_, Some(not_running)) => Err(not_running),
         (profile, None) => Ok(profile),
+    }
+}
+
+/// Only `VmUnresponsive` says anything about the VM; a `Local` failure (profile store, SSH config)
+/// must not change the saved status.
+enum RefreshError {
+    VmUnresponsive(String),
+    Local(String),
+}
+
+impl RefreshError {
+    fn into_message(self) -> String {
+        match self {
+            Self::VmUnresponsive(message) | Self::Local(message) => message,
+        }
+    }
+}
+
+impl From<String> for RefreshError {
+    fn from(message: String) -> Self {
+        Self::Local(message)
     }
 }
 
@@ -96,7 +121,7 @@ async fn load_profile_refreshed(
     runner: &dyn CommandRunner,
     paths: &ClusterDeckPaths,
     profile_id: &str,
-) -> Result<(Profile, Option<String>), String> {
+) -> Result<(Profile, Option<String>), RefreshError> {
     use crate::services::local_runtime::EndpointRefresh;
 
     let mut profile = store::get_profile(paths, profile_id)?;
@@ -106,6 +131,9 @@ async fn load_profile_refreshed(
 
     let snapshot = profile.clone();
     // Bounded like Discovery itself: a hung colima/limactl must not stall every SSH-using command.
+    // W2A-D3: a timeout is an error, never a fallback to the stored port. Reason: that port is
+    // likely stale after a VM restart. Cost: a slow limactl blocks the command even when the old
+    // port still works. Escape hatch: retry, or raise REFRESH_TIMEOUT.
     let outcome = tokio::time::timeout(
         REFRESH_TIMEOUT,
         crate::services::local_runtime::refresh_local_runtime_endpoint_detailed(
@@ -114,7 +142,12 @@ async fn load_profile_refreshed(
         ),
     )
     .await
-    .unwrap_or(EndpointRefresh::Unchanged);
+    .map_err(|_| {
+        RefreshError::VmUnresponsive(format!(
+            "could not re-resolve the VM's SSH endpoint within {}s; is the VM running?",
+            REFRESH_TIMEOUT.as_secs()
+        ))
+    })?;
     match outcome {
         EndpointRefresh::Updated => {
             // Re-acquire the write lock and reload fresh from disk before saving, so concurrent
@@ -122,11 +155,13 @@ async fn load_profile_refreshed(
             let _lock = crate::services::store::ProfileWriteGuard::lock_process().await;
             let mut fresh = store::get_profile(paths, profile_id)?;
             if merge_refreshed_endpoints(&mut fresh, &snapshot, &profile) {
-                store::upsert_profile(paths, fresh.clone())?;
                 // `ssh <alias>` reads the generated conf, not profiles.yaml; rewrite only the
-                // ClusterDeck-owned file so it never keeps the pre-restart port (#165). Non-fatal:
-                // the callers that need the conf rewrite it themselves and report the error.
-                let _ = ssh_config::write_profile_config(paths, &fresh);
+                // ClusterDeck-owned file so it never keeps the pre-restart port (#165). Written
+                // before the profile so a failure is retried by the next refresh.
+                ssh_config::write_profile_config(paths, &fresh).map_err(|e| {
+                    format!("the VM's SSH endpoint changed but the SSH config could not be rewritten: {e}")
+                })?;
+                store::upsert_profile(paths, fresh.clone())?;
             }
             Ok((fresh, None))
         }
@@ -175,18 +210,90 @@ fn merge_refreshed_endpoints(fresh: &mut Profile, snapshot: &Profile, refreshed:
     changed
 }
 
+/// W2A-D4: a connect/test that cannot reach the VM overwrites the saved status. Reason: the UI and
+/// menu bar must never keep showing the last green result. Cost: node count and version from
+/// that result are dropped. Escape hatch: the next successful Connect/Verify restores them.
+/// A status verified after `since` (the start of this call) is newer evidence and is kept.
+fn mark_profile_down(
+    paths: &ClusterDeckPaths,
+    profile_id: &str,
+    since: DateTime<Utc>,
+) -> Result<(), String> {
+    // Never create status for a profile that does not (or no longer) exist.
+    if store::get_profile(paths, profile_id).is_err() {
+        return Ok(());
+    }
+    let verified_since = state::get_status(paths, profile_id)?
+        .and_then(|status| status.last_verified)
+        .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+        .is_some_and(|at| at > since);
+    if verified_since {
+        return Ok(());
+    }
+    state::save_status(paths, profile_id, down_status())
+}
+
+fn down_status() -> VerificationResult {
+    VerificationResult {
+        ssh: false,
+        kubeconfig: false,
+        kubernetes: false,
+        node_count: None,
+        kubernetes_version: None,
+        api_endpoint: None,
+        last_verified: None,
+    }
+}
+
+/// Keeps `error` as the primary message; a status that could not be saved is appended.
+fn fail_and_mark_down(
+    paths: &ClusterDeckPaths,
+    profile_id: &str,
+    since: DateTime<Utc>,
+    error: String,
+) -> String {
+    match mark_profile_down(paths, profile_id, since) {
+        Ok(()) => error,
+        Err(e) => format!("{error} (also failed to save status: {e})"),
+    }
+}
+
+/// `load_profile_running` for Connect/Test: a stopped or unresponsive VM is persisted as down.
+async fn load_profile_or_mark_down(
+    runner: &dyn CommandRunner,
+    paths: &ClusterDeckPaths,
+    profile_id: &str,
+) -> Result<Profile, String> {
+    let since = Utc::now();
+    match load_profile_refreshed(runner, paths, profile_id).await {
+        Ok((profile, None)) => Ok(profile),
+        Ok((_, Some(e))) | Err(RefreshError::VmUnresponsive(e)) => {
+            Err(fail_and_mark_down(paths, profile_id, since, e))
+        }
+        Err(RefreshError::Local(e)) => Err(e),
+    }
+}
+
 pub async fn probe_profile_hosts(
     profile_id: String,
     password: Option<String>,
 ) -> Result<Vec<HostStageResult>, String> {
     let paths = ClusterDeckPaths::resolve()?;
-    let runner = SystemRunner;
-    let profile = load_profile_running(&runner, &paths, &profile_id).await?;
-    let pwd = password.as_deref();
+    probe_profile_hosts_with_deps(&SystemRunner, &paths, &profile_id, password.as_deref()).await
+}
+
+async fn probe_profile_hosts_with_deps(
+    runner: &dyn CommandRunner,
+    paths: &ClusterDeckPaths,
+    profile_id: &str,
+    pwd: Option<&str>,
+) -> Result<Vec<HostStageResult>, String> {
+    let since = Utc::now();
+    let profile = load_profile_or_mark_down(runner, paths, profile_id).await?;
 
     let host_futures = profile.hosts.iter().map(|host| async {
         let probe = ssh::probe_with_retry(
-            &runner,
+            runner,
             host,
             profile.bastion.as_ref(),
             1,
@@ -202,6 +309,15 @@ pub async fn probe_profile_hosts(
     });
 
     let results = futures::future::join_all(host_futures).await;
+    // A password host with no password, or behind a bastion (refused by probe_password_auth),
+    // was never contacted, so it proves nothing.
+    let all_checked = profile
+        .hosts
+        .iter()
+        .all(|h| h.auth == AuthMode::Key || (pwd.is_some() && profile.bastion.is_none()));
+    if all_checked && !results.is_empty() && results.iter().all(|r| !r.reachable) {
+        mark_profile_down(paths, profile_id, since)?;
+    }
     Ok(results)
 }
 
@@ -493,10 +609,35 @@ pub async fn restore_tunnels(
     results
 }
 
+/// A stopped VM verifies as down (`Ok(Err(status))`) without probing its stale port; a failed
+/// refresh is an error. A stopped or unresponsive VM is persisted; a local failure is not.
+async fn load_profile_for_verify(
+    runner: &dyn CommandRunner,
+    paths: &ClusterDeckPaths,
+    profile_id: &str,
+) -> Result<Result<Profile, VerificationResult>, String> {
+    let since = Utc::now();
+    let (profile, not_running) = load_profile_refreshed(runner, paths, profile_id)
+        .await
+        .map_err(|e| match e {
+            RefreshError::VmUnresponsive(e) => fail_and_mark_down(paths, profile_id, since, e),
+            RefreshError::Local(e) => e,
+        })?;
+    if let Some(reason) = not_running {
+        eprintln!("profile '{profile_id}': {reason}");
+        mark_profile_down(paths, profile_id, since)?;
+        return Ok(Err(down_status()));
+    }
+    Ok(Ok(profile))
+}
+
 pub async fn verify_profile(profile_id: String) -> Result<VerificationResult, String> {
     let paths = ClusterDeckPaths::resolve()?;
     let runner = SystemRunner;
-    let profile = load_profile_fresh(&runner, &paths, &profile_id).await?;
+    let profile = match load_profile_for_verify(&runner, &paths, &profile_id).await? {
+        Ok(profile) => profile,
+        Err(down) => return Ok(down),
+    };
 
     let kubeconfig_path = paths.kubeconfig_file(&profile_id);
 
@@ -570,7 +711,7 @@ pub async fn connect_profile(
 ) -> Result<ConnectionResult, String> {
     let paths = ClusterDeckPaths::resolve()?;
     let runner = SystemRunner;
-    let profile = load_profile_running(&runner, &paths, &profile_id).await?;
+    let profile = load_profile_or_mark_down(&runner, &paths, &profile_id).await?;
     let pwd = password.as_deref();
 
     let host_futures = profile.hosts.iter().map(|host| async {
@@ -1044,7 +1185,7 @@ pub async fn sync_hosts_file_with_deps(
     hosts_path: &Path,
     profile_id: &str,
 ) -> Result<SyncHostsResult, String> {
-    let profile = store::get_profile(paths, profile_id)?;
+    let profile = load_profile_running(runner, paths, profile_id).await?;
     let kubeconfig_path = paths.kubeconfig_file(profile_id);
 
     let discovery_res: Result<crate::services::k8s_endpoints::DiscoveryResult, String> =
@@ -2702,5 +2843,214 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&paths.base).ok();
+    }
+
+    struct HungDiscoveryRunner {
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl CommandRunner for HungDiscoveryRunner {
+        async fn run(&self, bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+            self.calls.lock().unwrap().push(bin.to_string());
+            std::future::pending().await
+        }
+    }
+
+    fn green_status() -> VerificationResult {
+        VerificationResult {
+            ssh: true,
+            kubeconfig: true,
+            kubernetes: true,
+            node_count: Some(1),
+            kubernetes_version: Some("v1".into()),
+            api_endpoint: None,
+            last_verified: None,
+        }
+    }
+
+    fn assert_down(paths: &ClusterDeckPaths, id: &str) {
+        let s = state::get_status(paths, id).unwrap().unwrap();
+        assert!(!s.ssh && !s.kubeconfig && !s.kubernetes, "{s:?}");
+    }
+
+    fn seed_green(paths: &ClusterDeckPaths) {
+        store::upsert_profile(paths, runtime_profile()).unwrap();
+        state::save_status(paths, "colima-default", green_status()).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_timeout_errors_without_ssh_and_persists_down() {
+        let paths = temp_paths("hung-refresh");
+        seed_green(&paths);
+        let runner = HungDiscoveryRunner {
+            calls: Mutex::new(Vec::new()),
+        };
+
+        let err = probe_profile_hosts_with_deps(&runner, &paths, "colima-default", None)
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("could not re-resolve"), "{err}");
+        assert!(err.contains("within 30s"), "{err}");
+        let calls = runner.calls.lock().unwrap();
+        assert!(calls.iter().all(|b| b == "colima"), "{calls:?}");
+        assert_down(&paths, "colima-default");
+    }
+
+    #[tokio::test]
+    async fn stopped_vm_persists_down_for_connect_and_verify() {
+        let paths = temp_paths("down-stopped");
+        seed_green(&paths);
+        let runner = StateRunner {
+            status: "Stopped",
+            calls: Mutex::new(Vec::new()),
+        };
+        assert!(load_profile_or_mark_down(&runner, &paths, "colima-default")
+            .await
+            .is_err());
+        assert_down(&paths, "colima-default");
+
+        seed_green(&paths);
+        let verified = load_profile_for_verify(&runner, &paths, "colima-default")
+            .await
+            .unwrap();
+        assert!(verified.is_err());
+        assert_down(&paths, "colima-default");
+        assert!(runner.calls.lock().unwrap().iter().all(|b| b == "colima"));
+    }
+
+    #[tokio::test]
+    async fn all_hosts_unreachable_persists_down_but_an_unchecked_password_host_does_not() {
+        struct Refused;
+        #[async_trait]
+        impl CommandRunner for Refused {
+            async fn run(&self, _bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+                Err("connection refused".to_string())
+            }
+        }
+        let paths = temp_paths("down-unreachable");
+        for (host, expect_ssh) in [(key_host("a"), false), (password_host("a"), true)] {
+            let mut p = profile_with_hosts(vec![host]);
+            p.id = "plain".to_string();
+            store::upsert_profile(&paths, p).unwrap();
+            state::save_status(&paths, "plain", green_status()).unwrap();
+
+            probe_profile_hosts_with_deps(&Refused, &paths, "plain", None)
+                .await
+                .unwrap();
+
+            let s = state::get_status(&paths, "plain").unwrap().unwrap();
+            assert_eq!(s.ssh, expect_ssh, "{s:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_surfaces_ssh_config_write_failure_and_does_not_persist_the_port() {
+        let paths = temp_paths("conf-fail");
+        store::upsert_profile(&paths, runtime_profile()).unwrap();
+        // A directory where the conf file belongs makes the write fail.
+        std::fs::create_dir_all(paths.ssh_conf("colima-default")).unwrap();
+        let runner = MidFlightRunner { mutate: || {} };
+
+        let err = load_profile_fresh(&runner, &paths, "colima-default")
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("SSH config could not be rewritten"), "{err}");
+        assert_eq!(
+            store::get_profile(&paths, "colima-default").unwrap().hosts[0].port,
+            22
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_hosts_file_refuses_a_stopped_vm() {
+        let paths = temp_paths("sync-stopped");
+        store::upsert_profile(&paths, runtime_profile()).unwrap();
+        let runner = StateRunner {
+            status: "Stopped",
+            calls: Mutex::new(Vec::new()),
+        };
+
+        let err =
+            sync_hosts_file_with_deps(&runner, &paths, &paths.base.join("hosts"), "colima-default")
+                .await
+                .unwrap_err();
+
+        assert!(err.contains("is Stopped"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn password_host_behind_a_bastion_is_not_checked_so_not_marked_down() {
+        let paths = temp_paths("down-bastion-password");
+        let mut p = profile_with_hosts(vec![password_host("a")]);
+        p.id = "plain".to_string();
+        p.bastion = Some(crate::services::config::Bastion {
+            name: "b".into(),
+            address: "10.0.0.10".into(),
+            port: 22,
+            user: "ubuntu".into(),
+            identity_file: None,
+        });
+        store::upsert_profile(&paths, p).unwrap();
+        state::save_status(&paths, "plain", green_status()).unwrap();
+        let runner = StateRunner {
+            status: "Running",
+            calls: Mutex::new(Vec::new()),
+        };
+
+        let results = probe_profile_hosts_with_deps(&runner, &paths, "plain", Some("irrelevant"))
+            .await
+            .unwrap();
+
+        assert!(!results[0].reachable);
+        assert!(runner.calls.lock().unwrap().is_empty());
+        assert!(state::get_status(&paths, "plain").unwrap().unwrap().ssh);
+    }
+
+    #[tokio::test]
+    async fn local_refresh_failure_keeps_the_stored_status() {
+        let paths = temp_paths("local-fail");
+        seed_green(&paths);
+        std::fs::create_dir_all(paths.ssh_conf("colima-default")).unwrap();
+        let runner = MidFlightRunner { mutate: || {} };
+
+        let err = load_profile_or_mark_down(&runner, &paths, "colima-default")
+            .await
+            .unwrap_err();
+        assert!(err.contains("SSH config could not be rewritten"), "{err}");
+        assert!(load_profile_for_verify(&runner, &paths, "colima-default")
+            .await
+            .is_err());
+
+        let s = state::get_status(&paths, "colima-default")
+            .unwrap()
+            .unwrap();
+        assert!(s.ssh && s.kubeconfig && s.kubernetes, "{s:?}");
+    }
+
+    #[test]
+    fn mark_down_keeps_a_status_verified_after_the_call_started() {
+        let paths = temp_paths("down-newer");
+        store::upsert_profile(&paths, runtime_profile()).unwrap();
+        let since = Utc::now();
+        let at = |offset: i64| VerificationResult {
+            last_verified: Some((since + chrono::Duration::seconds(offset)).to_rfc3339()),
+            ..green_status()
+        };
+
+        state::save_status(&paths, "colima-default", at(1)).unwrap();
+        mark_profile_down(&paths, "colima-default", since).unwrap();
+        assert!(
+            state::get_status(&paths, "colima-default")
+                .unwrap()
+                .unwrap()
+                .ssh
+        );
+
+        state::save_status(&paths, "colima-default", at(-1)).unwrap();
+        mark_profile_down(&paths, "colima-default", since).unwrap();
+        assert_down(&paths, "colima-default");
     }
 }
