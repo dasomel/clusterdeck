@@ -3,6 +3,20 @@ import XCTest
 
 /// Fixtures use only example.invalid / 192.0.2.x / 10.0.0.x placeholders.
 final class ModelsTests: XCTestCase {
+    func testVerificationResultDecodesWithAndWithoutRecreateNotice() throws {
+        let base = #""ssh":true,"kubeconfig":true,"kubernetes":true"#
+        XCTAssertNil(try ClusterDeckJSON.decode(VerificationResult.self, from: "{\(base)}").recreated)
+        let json = "{\(base),\"recreated\":{\"detected_at\":\"2026-12-24T00:00:00Z\",\"healed\":[\"Endpoint cp1 moved a→b\"]}}"
+        let value = try ClusterDeckJSON.decode(VerificationResult.self, from: json)
+        XCTAssertEqual(value.recreated, RecreateNotice(detectedAt: "2026-12-24T00:00:00Z", healed: ["Endpoint cp1 moved a→b"]))
+        XCTAssertEqual(try ClusterDeckJSON.decode(VerificationResult.self, from: try ClusterDeckJSON.encodeToString(value)), value)
+    }
+
+    @MainActor func testRecreateSummaryNamesOnlyWhatWasHealed() {
+        XCTAssertEqual(RecreateNoticeBanner.summary(name: "lab", healed: ["SSH host key for cp1 changed — re-trusted", "Kubeconfig refreshed (new cluster CA)"]),
+                       "Looks like lab was recreated — ClusterDeck re-trusted the host key, refreshed kubeconfig.")
+    }
+
     private func roundTrip<T: Codable & Equatable>(_ json: String, as type: T.Type, file: StaticString = #filePath, line: UInt = #line) throws -> T {
         let value = try ClusterDeckJSON.decode(T.self, from: json)
         let again = try ClusterDeckJSON.decode(T.self, from: try ClusterDeckJSON.encodeToString(value))

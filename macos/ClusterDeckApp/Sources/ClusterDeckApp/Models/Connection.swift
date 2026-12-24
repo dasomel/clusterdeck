@@ -27,6 +27,13 @@ struct VerificationResult: Codable, Sendable, Hashable {
     var kubernetesVersion: String?
     var apiEndpoint: String?
     var lastVerified: String?
+    /// What Connect healed after the VM was recreated; absent when nothing was.
+    var recreated: RecreateNotice?
+}
+
+struct RecreateNotice: Codable, Sendable, Hashable {
+    var detectedAt: String
+    var healed: [String]
 }
 
 struct DiscoveredEndpoint: Codable, Sendable, Hashable {

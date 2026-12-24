@@ -20,6 +20,7 @@ pub mod paths;
 pub mod process;
 pub mod profile_document;
 pub mod progress;
+pub mod recreate;
 pub mod resolver_files;
 pub mod service_login;
 pub mod ssh;

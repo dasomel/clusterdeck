@@ -2,6 +2,7 @@
 
 use crate::services::config::{AuthMode, Bastion, Host};
 use crate::services::process::{CommandLimits, CommandOutput, CommandRunner};
+use crate::services::recreate;
 use crate::services::validate::{is_safe_known_hosts_path, is_safe_ssh_identifier};
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -328,6 +329,16 @@ pub fn extract_offending_known_hosts_file(stderr: &str) -> Option<String> {
     None
 }
 
+/// OpenSSH records non-22 ports only as `[addr]:port`, so the bare address is never the
+/// offending entry for them; pruning it would delete the user's unrelated port-22 key.
+fn known_hosts_name(address: &str, port: u16) -> String {
+    if port == 22 {
+        address.to_string()
+    } else {
+        format!("[{address}]:{port}")
+    }
+}
+
 /// Prunes stale host keys using `ssh-keygen -R` for the given host and bastion (if applicable).
 /// Invokes `ssh-keygen -f <offending_file> -R <target>` if an offending file was identified,
 /// as well as the default `ssh-keygen -R <target>`.
@@ -340,15 +351,6 @@ pub async fn prune_stale_host_keys(
     let _guard = KNOWN_HOSTS_PRUNE_LOCK.lock().await;
     let offending_file = extract_offending_known_hosts_file(stderr);
 
-    // OpenSSH records non-22 ports only as `[addr]:port`, so the bare address is never the
-    // offending entry for them; pruning it would delete the user's unrelated port-22 key.
-    let known_hosts_name = |address: &str, port: u16| {
-        if port == 22 {
-            address.to_string()
-        } else {
-            format!("[{address}]:{port}")
-        }
-    };
     let mut targets = vec![known_hosts_name(&host.address, host.port)];
     if let Some(b) = bastion {
         targets.push(known_hosts_name(&b.address, b.port));
@@ -370,6 +372,21 @@ pub async fn prune_stale_host_keys(
         }
 
         let _ = runner.run("ssh-keygen", &["-R".to_string(), target]).await;
+    }
+}
+
+/// Which hop's key changed: OpenSSH names the bastion in its error when it is the jump host's.
+fn changed_key_label(host: &Host, bastion: Option<&Bastion>, stderr: &str) -> String {
+    match bastion {
+        Some(b)
+            if stderr.contains(&format!(
+                "Host key for {} has changed",
+                known_hosts_name(&b.address, b.port)
+            )) =>
+        {
+            format!("bastion {}", b.name)
+        }
+        _ => host.name.clone(),
     }
 }
 
@@ -410,7 +427,12 @@ async fn run_attempts(
     if let Ok(ref out) = output {
         if !out.success && is_host_key_changed_error(&out.stderr) {
             prune_stale_host_keys(runner, host, bastion, &out.stderr).await;
+            let label = changed_key_label(host, bastion, &out.stderr);
             output = run_once(runner, bin, args, env, limit).await;
+            // Re-trusted only if the retry got past key exchange (success, or a login reply).
+            if matches!(&output, Ok(o) if o.success || is_auth_failure_error(&o.stderr)) {
+                recreate::host_key_retrusted(&label);
+            }
         }
     }
 
@@ -1188,6 +1210,68 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pruned_key_is_reported_to_the_tracking_scope() {
+        let runner = HostKeyPruningTestRunner {
+            calls: Default::default(),
+        };
+        let h = host();
+        let (result, labels) = recreate::track_host_keys(probe_key_auth(&runner, &h, None)).await;
+        assert!(result.reachable);
+        assert_eq!(labels, std::slice::from_ref(&h.name));
+    }
+
+    /// First `ssh` reports a changed key; the retry times out.
+    struct RetryTimesOutRunner {
+        ssh_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl CommandRunner for RetryTimesOutRunner {
+        async fn run(&self, bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+            use std::sync::atomic::Ordering;
+            if bin == "ssh" && self.ssh_calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Err(RUNNER_TIMEOUT_ERROR.to_string());
+            }
+            Ok(CommandOutput {
+                stdout: String::new(),
+                stderr: if bin == "ssh" {
+                    "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nOffending ED25519 key in /Users/m/.ssh/known_hosts:2\nHost key verification failed.".into()
+                } else {
+                    String::new()
+                },
+                success: bin != "ssh",
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn pruned_key_is_not_reported_when_the_retry_times_out() {
+        let runner = RetryTimesOutRunner {
+            ssh_calls: Default::default(),
+        };
+        let h = host();
+        let (result, labels) = recreate::track_host_keys(probe_key_auth(&runner, &h, None)).await;
+        assert!(!result.reachable);
+        assert_eq!(runner.ssh_calls.into_inner(), 2);
+        assert!(labels.is_empty());
+    }
+
+    #[test]
+    fn changed_key_label_names_the_hop_whose_key_changed() {
+        let h = host();
+        let b = Bastion {
+            name: "jump".into(),
+            address: "198.51.100.1".into(),
+            port: 2222,
+            user: "u".into(),
+            identity_file: None,
+        };
+        let jump = "Host key for [198.51.100.1]:2222 has changed";
+        assert_eq!(changed_key_label(&h, Some(&b), jump), "bastion jump");
+        assert_eq!(changed_key_label(&h, Some(&b), "other"), h.name);
     }
 
     #[test]

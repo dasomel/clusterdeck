@@ -11,6 +11,7 @@ use crate::services::kubeconfig::{CurrentContext, KubeconfigSummary};
 use crate::services::paths::ClusterDeckPaths;
 use crate::services::process::{CommandRunner, SystemRunner, TerminalCommand};
 use crate::services::progress::{self, ConnectProgress, State, Step};
+use crate::services::recreate::{self, RecreateNotice};
 use crate::services::ssh::{self, BootstrapResult};
 use crate::services::ssh_config;
 use crate::services::state;
@@ -102,7 +103,8 @@ fn connect_status_is_conclusive(profile: &Profile, pwd: Option<&str>, any_reacha
 
 /// Fills in `ssh` and persists Connect's status. An inconclusive SSH outcome keeps the cached
 /// `ssh` (as `compute_ssh_reachability` does), and the status is then saved only if a kubeconfig
-/// was actually verified (`verification.kubeconfig`).
+/// was actually verified (`verification.kubeconfig`). A notice carried over from the stored
+/// status is copied back into `verification`.
 fn settle_connect_status(
     paths: &ClusterDeckPaths,
     profile: &Profile,
@@ -121,6 +123,12 @@ fn settle_connect_status(
     };
     if conclusive || verification.kubeconfig {
         let _ = state::save_status(paths, &profile.id, verification.clone());
+    }
+    if verification.recreated.is_none() {
+        verification.recreated = state::get_status(paths, &profile.id)
+            .ok()
+            .flatten()
+            .and_then(|stored| stored.recreated);
     }
 }
 
@@ -320,6 +328,7 @@ fn down_status() -> VerificationResult {
         kubernetes_version: None,
         api_endpoint: None,
         last_verified: None,
+        recreated: None,
     }
 }
 
@@ -860,9 +869,22 @@ pub async fn connect_profile(
     let runner = SystemRunner;
     let op = progress::begin(&profile_id);
     op.emit(Step::Resolve, State::Running, "Resolving endpoints…");
+    // Read before the refresh persists a moved endpoint, so the move can be reported.
+    let stored = store::get_profile(&paths, &profile_id).ok();
     let loaded = load_profile_or_mark_down(&runner, &paths, &profile_id).await;
     emit_resolved(&op, &loaded);
     let profile = loaded?;
+    let mut healed = Vec::new();
+    if let Some(before) = stored.filter(|p| p.local_runtime.is_some()) {
+        for moved in recreate::endpoint_moves(&before, &profile) {
+            if moved.healed {
+                op.emit(Step::Resolve, State::Warn, moved.message.clone());
+                healed.push(moved.message);
+            } else {
+                op.emit(Step::Resolve, State::Ok, moved.message);
+            }
+        }
+    }
     let pwd = password.as_deref();
 
     let host_futures = profile.hosts.iter().map(|host| async {
@@ -924,7 +946,13 @@ pub async fn connect_profile(
         }
     });
 
-    let host_stage_results = futures::future::join_all(host_futures).await;
+    let (host_stage_results, mut retrusted) =
+        recreate::track_host_keys(futures::future::join_all(host_futures)).await;
+    for label in &retrusted {
+        let message = recreate::host_key_message(label);
+        op.emit(Step::Ssh, State::Warn, message.clone());
+        healed.push(message);
+    }
 
     let mut errors = Vec::new();
 
@@ -971,9 +999,33 @@ pub async fn connect_profile(
     }
 
     if profile.kubeconfig.is_some() && any_host_reachable {
-        let fetched =
-            crate::services::kubeconfig::fetch_and_store(&runner, &paths, &profile, pwd).await;
+        let stored_path = paths.kubeconfig_file(&profile_id);
+        let before = recreate::cluster_identity(&stored_path);
+        let (fetched, fetch_retrusted) = recreate::track_host_keys(
+            crate::services::kubeconfig::fetch_and_store(&runner, &paths, &profile, pwd),
+        )
+        .await;
         emit_fetched(&op, &fetched);
+        for label in fetch_retrusted {
+            if !retrusted.contains(&label) {
+                let message = recreate::host_key_message(&label);
+                op.emit(Step::Ssh, State::Warn, message.clone());
+                healed.push(message);
+                retrusted.push(label);
+            }
+        }
+        let after = fetched
+            .is_ok()
+            .then(|| recreate::cluster_identity(&stored_path))
+            .flatten();
+        if let (Some(before), Some(after)) = (before, after) {
+            if let Some(message) =
+                recreate::kubeconfig_change(before, after, profile.bastion.is_some())
+            {
+                op.emit(Step::Kubeconfig, State::Warn, message);
+                healed.push(message.to_string());
+            }
+        }
         match fetched {
             Ok(mut summary) => {
                 if let Some(e) = summary.tunnel_error.take() {
@@ -1009,6 +1061,7 @@ pub async fn connect_profile(
                 kubernetes_version: None,
                 api_endpoint: None,
                 last_verified: None,
+                recreated: None,
             },
             None,
         )
@@ -1121,6 +1174,13 @@ pub async fn connect_profile(
         {
             errors.push(e);
         }
+    }
+
+    if !healed.is_empty() {
+        verification.recreated = Some(RecreateNotice {
+            detected_at: Utc::now().to_rfc3339(),
+            healed,
+        });
     }
 
     settle_connect_status(&paths, &profile, pwd, any_host_reachable, &mut verification);
@@ -3086,6 +3146,7 @@ mod tests {
             kubernetes_version: Some("v1".into()),
             api_endpoint: None,
             last_verified: None,
+            recreated: None,
         }
     }
 
@@ -3412,5 +3473,27 @@ mod tests {
         let mut result = verified(false, false);
         settle_connect_status(&paths, &checked, None, false, &mut result);
         assert!(!saved().ssh);
+    }
+
+    #[test]
+    fn connect_returns_the_persisted_recreate_notice() {
+        let paths = temp_paths("settle-notice");
+        let profile = password_host_behind_bastion();
+        let notice = RecreateNotice {
+            detected_at: Utc::now().to_rfc3339(),
+            healed: vec!["SSH host key for cp1 changed — re-trusted".into()],
+        };
+        let previous = VerificationResult {
+            recreated: Some(notice.clone()),
+            ..green_status()
+        };
+        state::save_status(&paths, "unchecked", previous).unwrap();
+
+        let mut result = green_status();
+        settle_connect_status(&paths, &profile, None, true, &mut result);
+        let saved = state::get_status(&paths, "unchecked").unwrap().unwrap();
+        assert_eq!(result.recreated, Some(notice));
+        assert_eq!(result.recreated, saved.recreated);
+        std::fs::remove_dir_all(&paths.base).ok();
     }
 }
