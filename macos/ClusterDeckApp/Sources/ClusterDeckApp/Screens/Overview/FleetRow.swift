@@ -3,9 +3,10 @@ import SwiftUI
 /// Port of src/screens/overview/FleetRow.tsx.
 struct FleetRow: View {
     var profile: Profile
-    var status: VerificationResult?
     var onOpen: (String) -> Void
     var onConnect: (String) -> Void
+
+    @Environment(ClusterSessionsStore.self) private var sessions
 
     /// "3 hosts · bastion · v1.30.0".
     static func subtitle(profile: Profile, status: VerificationResult?) -> String {
@@ -15,7 +16,9 @@ struct FleetRow: View {
     }
 
     var body: some View {
-        HStack(spacing: CD.Space.s3) {
+        let session = sessions.session(for: profile)
+        let status = session.status
+        return HStack(spacing: CD.Space.s3) {
             Button { onOpen(profile.id) } label: {
                 VStack(alignment: .leading, spacing: CD.Space.s1) {
                     Text(profile.name).font(CD.Typo.ui(CD.Typo.md, weight: .semibold)).foregroundStyle(CD.textPrimary)
@@ -29,11 +32,9 @@ struct FleetRow: View {
             .accessibilityLabel("Open cluster \(profile.name)")
             .accessibilityHint(Self.subtitle(profile: profile, status: status))
 
-            HStack { Spacer(minLength: 0); PatchRail(steps: Rail.derive(profile: profile, lastResult: nil, status: status), variant: .mini); Spacer(minLength: 0) }
+            HStack { Spacer(minLength: 0); PatchRail(steps: Rail.derive(profile: profile, lastResult: session.lastResult, status: status, activity: session.activity), variant: .mini); Spacer(minLength: 0) }
 
-            Button("Connect / Sync") { onConnect(profile.id) }
-                .buttonStyle(.cdSecondaryCompact)
-                .accessibilityLabel("Connect and sync \(profile.name)")
+            ConnectButton(profile: profile, title: "Connect / Sync", onNeedsWindow: { onConnect(profile.id) })
         }
         .padding(.horizontal, CD.Space.s4).padding(.vertical, CD.Space.s3)
         .background(CD.bgElevated, in: RoundedRectangle(cornerRadius: CD.Radius.md))

@@ -9,6 +9,7 @@ struct ClustersScreen: View {
     @Environment(ProfilesStore.self) private var profiles
     @Environment(StatusStore.self) private var banner
     @Environment(SectionStore.self) private var section
+    @Environment(ClusterSessionsStore.self) private var sessions
     @State private var editor: ClustersEditorState?
     @State private var profileToDelete: Profile?
     @State private var deleting = false
@@ -16,7 +17,7 @@ struct ClustersScreen: View {
     var body: some View {
         HStack(spacing: 0) {
             ProfileList(
-                profiles: profiles.profiles, selectedId: profiles.selectedId,
+                profiles: profiles.profiles, selectedId: profiles.selectedId, stepsMap: stepsMap,
                 onSelect: { profiles.select($0) },
                 onAdd: { editor = ClustersEditorState(profile: nil) },
                 onEdit: { editor = ClustersEditorState(profile: $0) },
@@ -61,6 +62,13 @@ struct ClustersScreen: View {
                                 onConfirm: { Task { await confirmDelete() } },
                                 onCancel: { if !deleting { profileToDelete = nil } })
         }
+    }
+
+    private var stepsMap: [String: [RailStep]] {
+        Dictionary(profiles.profiles.map { p in
+            let s = sessions.session(for: p)
+            return (p.id, Rail.derive(profile: p, lastResult: s.lastResult, status: s.status, activity: s.activity))
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     private func confirmDelete() async {
