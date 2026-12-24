@@ -57,7 +57,7 @@ struct ProfileEditorDraft: Hashable, Sendable {
 struct ProfileEditorDetectedGroup: Identifiable, Hashable, Sendable {
     var name: String
     var items: [DiscoveredLocalHost]
-    var id: String { name }
+    var id: String { name + "\u{0}" + (items.first?.vagrantProjectDir ?? "") }
 }
 
 @MainActor @Observable
@@ -202,7 +202,10 @@ final class ProfileEditorModel {
             let key = d.instanceName.contains("/")
                 ? "\(d.provider): \(Self.deriveProjectName(d))"
                 : "\(d.provider) (\(d.instanceName))"
-            if let i = groups.firstIndex(where: { $0.name == key }) { groups[i].items.append(d) }
+            // Two Vagrant projects with the same folder name stay separate groups.
+            if let i = groups.firstIndex(where: {
+                $0.name == key && $0.items.first?.vagrantProjectDir == d.vagrantProjectDir
+            }) { groups[i].items.append(d) }
             else { groups.append(.init(name: key, items: [d])) }
         }
         return groups
@@ -270,8 +273,9 @@ final class ProfileEditorModel {
             draft.hosts.append(newHost)
         }
         // Hosts from two Vagrant projects share machine names, so one project must not re-resolve both.
-        if draft.hosts.count > 1, let previousSource, previousSource != draft.localRuntime,
-           previousSource.provider == .vagrant || draft.localRuntime?.provider == .vagrant {
+        // A nil previous source means the other hosts were typed by hand: they are unbound too.
+        if draft.hosts.count > 1, previousSource != draft.localRuntime,
+           previousSource?.provider == .vagrant || draft.localRuntime?.provider == .vagrant {
             draft.localRuntime = nil
         }
         applyKubeconfigIfPresent(detected)
@@ -281,7 +285,9 @@ final class ProfileEditorModel {
 
     func applyAllFromGroup(_ items: [DiscoveredLocalHost]) {
         guard let first = items.first else { return }
-        draft.localRuntime = Self.localRuntimeSource(first)
+        // Bind the profile to a runtime only when every host comes from that same runtime.
+        let source = Self.localRuntimeSource(first)
+        draft.localRuntime = items.allSatisfy { Self.localRuntimeSource($0) == source } ? source : nil
         prefillIdentity(first)
         draft.hosts = items.map(Self.editorHost)
         let master = items.first { !($0.kubeContext ?? "").isEmpty }

@@ -58,6 +58,31 @@ final class ProfileEditorModelTests: XCTestCase {
         XCTAssertNil(m.buildProfile().localRuntime)
     }
 
+    func testVagrantHostAddedToHandTypedHostsLeavesProfileUnbound() {
+        let m = ProfileEditorModel(initial: sample())
+        var host = detected("default", provider: "Vagrant", address: "10.0.0.6")
+        host.vagrantProjectDir = "/proj"
+        m.applyDetectedHost(host)
+        XCTAssertEqual(m.draft.hosts.count, 2)
+        XCTAssertNil(m.buildProfile().localRuntime)
+    }
+
+    func testSameNamedVagrantProjectsStaySeparateAndUnbound() {
+        var a = detected("default", instance: "app/default", provider: "Vagrant")
+        a.vagrantProjectDir = "/one/app"
+        var b = detected("default", instance: "app/default", provider: "Vagrant", address: "10.0.0.6")
+        b.vagrantProjectDir = "/two/app"
+        let m = ProfileEditorModel(initial: nil)
+        m.detectedHosts = [a, b]
+        XCTAssertEqual(m.groupedDetected.count, 2)
+        XCTAssertEqual(Set(m.groupedDetected.map(\.id)).count, 2)
+
+        m.applyAllFromGroup([a, b])
+        XCTAssertNil(m.buildProfile().localRuntime)
+        m.applyAllFromGroup([a])
+        XCTAssertEqual(m.buildProfile().localRuntime, LocalRuntimeSource(provider: .vagrant, instance: "/one/app"))
+    }
+
     func testDirtyTracking() {
         let m = ProfileEditorModel(initial: sample())
         XCTAssertFalse(m.isDirty)
