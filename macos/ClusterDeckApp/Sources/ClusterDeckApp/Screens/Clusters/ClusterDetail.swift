@@ -29,15 +29,22 @@ struct ClusterDetail: View {
                 sshPassword: $session.sshPassword, bootstrapPassword: $session.bootstrapPassword,
                 onConnect: { Task { await session.connect() } },
                 onTest: { Task { await session.testConnection() } },
+                onDiagnose: { Task { await session.openDoctor() } },
                 onEdit: onEdit, onDelete: onDelete,
-                focusConnect: isVisible && autoFocusConnect,
-                onFocused: { section.focusConnectFor = nil })
+                focusConnect: isVisible && (autoFocusConnect || session.wantsPasswordFocus),
+                onFocused: { section.focusConnectFor = nil; session.wantsPasswordFocus = false })
 
             PatchRail(steps: Rail.derive(profile: profile, lastResult: session.lastResult, status: session.status,
-                                         activity: session.activity),
+                                         activity: session.activity, progress: session.progress),
                       variant: .full)
 
-            if let started = session.connectStartedAt { ConnectProgressLine(profile: profile, started: started) }
+            if let started = session.connectStartedAt {
+                ConnectProgressLine(profile: profile, started: started, current: session.progress.last)
+            }
+
+            if session.busy || !session.progress.isEmpty {
+                ActivityDrawer(events: session.progress, running: session.busy, open: $session.activityOpen)
+            }
 
             CDTabBar(tabs: Self.tabs, selection: $session.tab)
 
@@ -64,6 +71,10 @@ struct ClusterDetail: View {
                                    onConfirm: { Task { await session.resolveConflicts() } },
                                    onCancel: { session.closeConflictResolver() })
             }
+        }
+        .sheet(isPresented: Binding(get: { isVisible && session.doctorPresented },
+                                    set: { if !$0 && isVisible { session.closeDoctor() } })) {
+            DoctorSheet(session: session, profileName: profile.name)
         }
         .onDisappear { sessions.existing(profile.id)?.clearSecrets() }
         // Switching sections only hides the view, so onDisappear does not fire.
@@ -107,10 +118,11 @@ struct ClusterDetail: View {
     }
 }
 
-/// Elapsed-time line for a running Connect. The core reports no per-step progress, so it names the whole chain.
+/// Elapsed-time line for a running Connect: the latest progress message, else the whole chain.
 private struct ConnectProgressLine: View {
     var profile: Profile
     var started: Date
+    var current: ProgressEvent?
 
     private var chain: String {
         var steps = profile.bootstrap.enabled ? ["SSH bootstrap", "SSH"] : ["SSH"]
@@ -122,7 +134,7 @@ private struct ConnectProgressLine: View {
         TimelineView(.periodic(from: started, by: 1)) { context in
             HStack(spacing: CD.Space.s2) {
                 CDSpinner(size: 12)
-                Text("\(chain) in progress (\(max(0, Int(context.date.timeIntervalSince(started))))s)…"
+                Text("\(current?.message ?? "\(chain) in progress") (\(max(0, Int(context.date.timeIntervalSince(started))))s)"
                      + (profile.hostMapping == .off ? "" : " macOS may ask for your administrator password."))
                     .font(CD.Typo.caption).foregroundStyle(CD.textSecondary)
             }

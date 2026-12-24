@@ -107,6 +107,14 @@ struct ClusterDeckAPI: Sendable {
         try await call("open_ssh_session", .init(("profile_id", profileId), ("host_name", hostName)))
     }
 
+    /// ADR-0017: polled while an operation runs; `since` is the previous `next`.
+    func getConnectProgress(_ profileId: String, since: Int) async throws -> ConnectProgress {
+        try await call("get_connect_progress", .init(("profile_id", profileId), ("since", since)))
+    }
+    func diagnoseProfile(_ profileId: String) async throws -> DoctorReport {
+        try await call("diagnose_profile", .init(("profile_id", profileId)))
+    }
+
     // MARK: kubeconfig
 
     func backupKubeconfig(_ moveFile: Bool? = nil) async throws -> BackupKubeconfigResult {

@@ -20,7 +20,8 @@ enum Rail {
         .discover: "Discover", .bootstrap: "Bootstrap", .ssh: "SSH", .kubeconfig: "Kubeconfig", .verify: "Verify",
     ]
 
-    static func derive(profile: Profile?, lastResult: SessionResult?, status: VerificationResult?, activity: RailActivity = .idle) -> [RailStep] {
+    static func derive(profile: Profile?, lastResult: SessionResult?, status: VerificationResult?, activity: RailActivity = .idle,
+                       progress: [ProgressEvent] = []) -> [RailStep] {
         func step(_ id: RailStepID, _ state: RailStepState, _ detail: String? = nil) -> RailStep {
             RailStep(id: id, label: labels[id]!, state: state, detail: detail)
         }
@@ -88,12 +89,25 @@ enum Rail {
             if verifyState == .ok { verifyState = .warn; verifyDetail = "stale — SSH unreachable" }
         }
 
-        switch activity {
+        // Real progress events win over the guess below; `dns` has no rail step.
+        var live: [ProgressStep: ProgressState] = [:]
+        if activity != .idle { for event in progress { live[event.step] = event.state } }
+        func applyLive(_ step: ProgressStep, _ state: inout RailStepState, _ detail: inout String?) {
+            guard let value = live[step] else { return }
+            switch value {
+            case .running: state = .running; detail = "running"
+            case .ok: state = .ok; detail = "done"
+            case .warn: state = .warn; detail = "warning"
+            case .failed: state = .fail; detail = "failed"
+            }
+        }
+
+        switch live.isEmpty ? activity : .idle {
         case .idle: break
         case .testing:
             sshState = .running; sshDetail = "probing"
         case .connecting:
-            // The core runs Connect as one call with no progress events: spin the entry step, mark the rest pending.
+            // No events yet: spin the entry step, mark the rest pending.
             if profile.bootstrap.enabled {
                 bootstrapState = .running; bootstrapDetail = "running"
                 sshState = .idle; sshDetail = "pending"
@@ -104,6 +118,31 @@ enum Rail {
                 kubeconfigState = .idle; kubeconfigDetail = "pending"
                 verifyState = .idle; verifyDetail = "pending"
             }
+        }
+
+        if !live.isEmpty {
+            if activity == .connecting {
+                // Steps the running Connect has not reached are pending, not last time's result.
+                sshState = .idle; sshDetail = "pending"
+                if profile.bootstrap.enabled { bootstrapState = .idle; bootstrapDetail = "pending" }
+                if profile.kubeconfig != nil {
+                    kubeconfigState = .idle; kubeconfigDetail = "pending"
+                    verifyState = .idle; verifyDetail = "pending"
+                }
+            }
+            var discover = discoverState
+            var discoverText: String? = discoverDetail
+            applyLive(.resolve, &discover, &discoverText)
+            applyLive(.ssh, &sshState, &sshDetail)
+            applyLive(.kubeconfig, &kubeconfigState, &kubeconfigDetail)
+            applyLive(.verify, &verifyState, &verifyDetail)
+            return [
+                step(.discover, discover, discoverText),
+                step(.bootstrap, bootstrapState, bootstrapDetail),
+                step(.ssh, sshState, sshDetail),
+                step(.kubeconfig, kubeconfigState, kubeconfigDetail),
+                step(.verify, verifyState, verifyDetail),
+            ]
         }
 
         return [

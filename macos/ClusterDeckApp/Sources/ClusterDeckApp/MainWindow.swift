@@ -13,7 +13,10 @@ struct MainWindow: View {
     @State private var version = AppVersion.bundleVersion ?? "…"
 
     private var badges: [AppSection: Int] {
-        let items = Attention.derive(profiles: profiles.profiles, statuses: [:], inventory: inventory.inventory)
+        Self.badges(OverviewModel().attention(profiles: profiles.profiles, inventory: inventory.inventory, sessions: sessions))
+    }
+
+    static func badges(_ items: [AttentionItem]) -> [AppSection: Int] {
         var out: [AppSection: Int] = [:]
         let infra = items.filter { $0.target == .infrastructure }.count
         let clusters = items.filter { $0.target == .clusters }.count

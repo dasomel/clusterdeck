@@ -19,12 +19,14 @@ struct ConnectButton: View {
                 case .mainWindow: onNeedsWindow()
                 }
             } label: {
-                CDBusyLabel(title: session.connecting ? "Connecting…" : outcome == .failed ? "Retry" : title,
+                CDBusyLabel(title: session.connecting ? session.progress.last?.step.shortLabel ?? "Connecting…" : outcome == .failed ? "Retry" : title,
                             systemImage: nil, busy: session.connecting)
             }
             .buttonStyle(.cdSecondaryCompact)
             .disabled(session.busy)
+            .help(session.connecting ? session.progress.last?.message ?? "Connecting" : "")
             .accessibilityLabel("\(outcome == .failed ? "Retry connecting" : "Connect") \(profile.name)")
+            .accessibilityValue(session.connecting ? session.progress.last?.step.shortLabel ?? "Connecting…" : "")
         }
     }
 

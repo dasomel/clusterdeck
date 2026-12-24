@@ -32,7 +32,7 @@ struct FleetRow: View {
             .accessibilityLabel("Open cluster \(profile.name)")
             .accessibilityHint(Self.subtitle(profile: profile, status: status))
 
-            HStack { Spacer(minLength: 0); PatchRail(steps: Rail.derive(profile: profile, lastResult: session.lastResult, status: status, activity: session.activity), variant: .mini); Spacer(minLength: 0) }
+            HStack { Spacer(minLength: 0); PatchRail(steps: Rail.derive(profile: profile, lastResult: session.lastResult, status: status, activity: session.activity, progress: session.progress), variant: .mini); Spacer(minLength: 0) }
 
             ConnectButton(profile: profile, title: "Connect / Sync", onNeedsWindow: { onConnect(profile.id) })
         }

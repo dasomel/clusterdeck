@@ -67,7 +67,7 @@ struct ClustersScreen: View {
     private var stepsMap: [String: [RailStep]] {
         Dictionary(profiles.profiles.map { p in
             let s = sessions.session(for: p)
-            return (p.id, Rail.derive(profile: p, lastResult: s.lastResult, status: s.status, activity: s.activity))
+            return (p.id, Rail.derive(profile: p, lastResult: s.lastResult, status: s.status, activity: s.activity, progress: s.progress))
         }, uniquingKeysWith: { first, _ in first })
     }
 

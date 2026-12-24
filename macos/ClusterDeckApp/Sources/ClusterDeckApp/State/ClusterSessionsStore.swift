@@ -66,6 +66,41 @@ final class ClusterSessionsStore {
         await session.connect()
     }
 
+    /// Banner buttons the session would ignore right now.
+    func isBlocked(_ action: NextAction, profileId: String?) -> Bool {
+        guard let id = profileId, let session = existing(id) else { return false }
+        return switch action {
+        case .diagnose: session.busy
+        case .startVm: session.busy || session.fixing != nil
+        default: false
+        }
+    }
+
+    /// A banner button was pressed. Returns true when the user has to type a password first.
+    func perform(_ action: NextAction, on profile: Profile) async -> Bool {
+        let session = session(for: profile)
+        session.setProfile(profile)
+        switch action {
+        case .retryConnect:
+            if ConnectRoute.of(profile) == .mainWindow && session.sshPassword.isEmpty && session.bootstrapPassword.isEmpty {
+                return true
+            }
+            await session.connect()
+        case .retryTest:
+            if session.needsSshPassword && session.sshPassword.isEmpty { return true }
+            await session.testConnection()
+        case .diagnose:
+            await session.openDoctor()
+        case .startVm:
+            session.doctorPresented = true
+            await session.requestFix(DoctorFix(action: DoctorAction.startVm.rawValue, label: "Start VM", confirm: true))
+            await session.diagnose()
+        case .bootstrap:
+            return true
+        }
+        return false
+    }
+
     func statuses(_ list: [Profile]) -> [String: VerificationResult] {
         var out: [String: VerificationResult] = [:]
         for profile in list { out[profile.id] = session(for: profile).status }
