@@ -23,7 +23,7 @@ struct ConnectButton: View {
                             systemImage: nil, busy: session.connecting)
             }
             .buttonStyle(.cdSecondaryCompact)
-            .disabled(session.busy)
+            .disabled(session.busy || session.connectLocked)
             .help(session.connecting ? session.progress.last?.message ?? "Connecting" : "")
             .accessibilityLabel("\(outcome == .failed ? "Retry connecting" : "Connect") \(profile.name)")
             .accessibilityValue(session.connecting ? session.progress.last?.step.shortLabel ?? "Connecting…" : "")

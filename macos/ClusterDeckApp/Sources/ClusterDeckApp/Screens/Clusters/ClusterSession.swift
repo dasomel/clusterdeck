@@ -88,6 +88,11 @@ final class ClusterSession {
 
     var busy: Bool { connecting || testing || fetchingKubeconfig }
 
+    /// Set by the sessions store: true while "Connect all failing" runs.
+    @ObservationIgnored var batchRunning: @MainActor () -> Bool = { false }
+    /// Only the batch itself may connect while it runs.
+    var connectLocked: Bool { batchRunning() }
+
     var activity: RailActivity { connecting ? .connecting : testing ? .testing : .idle }
 
     /// Drops typed passwords when the detail view goes away; the rest of the session is kept.
@@ -226,8 +231,8 @@ final class ClusterSession {
 
     // MARK: connect / test
 
-    func connect() async {
-        guard let profile, !busy else { return }
+    func connect(fromBatch: Bool = false) async {
+        guard let profile, !busy, fromBatch || !connectLocked else { return }
         connecting = true
         connectStartedAt = Date()
         connectOutcome = nil

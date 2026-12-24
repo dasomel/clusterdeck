@@ -7,6 +7,7 @@ struct ClusterHeader: View {
     var connecting: Bool
     var testing: Bool
     var needsSshPassword: Bool
+    var connectLocked: Bool = false
     @Binding var sshPassword: String
     @Binding var bootstrapPassword: String
     var onConnect: () -> Void
@@ -53,7 +54,7 @@ struct ClusterHeader: View {
 
                 Button(action: onConnect) { CDBusyLabel(title: connecting ? "Connecting…" : "Connect / Sync", systemImage: "terminal", busy: connecting) }
                     .buttonStyle(.cdPrimaryCompact)
-                    .disabled(busy)
+                    .disabled(busy || connectLocked)
                     .focused($connectFocused)
                     .help("Bootstrap SSH, fetch kubeconfig, and sync endpoints (⌘↩)")
 

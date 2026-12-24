@@ -50,6 +50,9 @@ final class SectionStore {
     private var refreshTokens: [AppSection: Int] = [:]
     /// Bumped by ⌘N; observed by ClustersScreen.
     private(set) var newClusterToken = 0
+    @ObservationIgnored private var takenNewClusterToken = 0
+    /// The ⌘K overlay of the main window.
+    var paletteOpen = false
     /// One-shot request consumed by ClustersScreen: focus the Connect button of this profile.
     var focusConnectFor: String?
 
@@ -75,5 +78,11 @@ final class SectionStore {
     func requestNewCluster() {
         guard section == .clusters else { return }
         newClusterToken += 1
+    }
+
+    /// True once per request, also for a ClustersScreen that mounts after the request was made.
+    func takeNewClusterRequest() -> Bool {
+        defer { takenNewClusterToken = newClusterToken }
+        return newClusterToken > takenNewClusterToken
     }
 }

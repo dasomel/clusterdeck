@@ -83,12 +83,18 @@ struct MainWindow: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .disabled(sectionStore.paletteOpen)
+        .accessibilityHidden(sectionStore.paletteOpen)
+        .overlay { if sectionStore.paletteOpen { CommandPalette() } }
         .background(CD.bg)
         .foregroundStyle(CD.textPrimary)
         .task { version = await AppVersion.current(api: api) }
         // Closing the window does not reliably disappear its views. Sheets and the menu-bar panel cannot become main.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            if (note.object as? NSWindow)?.canBecomeMain == true { sessions.clearSecrets() }
+            if (note.object as? NSWindow)?.canBecomeMain == true {
+                sessions.clearSecrets()
+                sectionStore.paletteOpen = false
+            }
         }
     }
 }

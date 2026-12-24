@@ -38,6 +38,7 @@ struct DoctorSheet: View {
                         DoctorHopCard(title: title, hop: session.doctorReport?.hops.first { $0.hop == id },
                                       diagnosing: session.diagnosing, fixing: session.fixing,
                                       disabled: session.busy || session.diagnosing || session.fixing != nil,
+                                      connectLocked: session.connectLocked,
                                       onFix: { fix in Task { await session.requestFix(fix) } })
                     }
                 }
@@ -60,6 +61,7 @@ private struct DoctorHopCard: View {
     var diagnosing: Bool
     var fixing: DoctorAction?
     var disabled: Bool
+    var connectLocked: Bool
     var onFix: (DoctorFix) -> Void
     /// nil until toggled: failures start expanded.
     @State private var expanded: Bool?
@@ -109,7 +111,7 @@ private struct DoctorHopCard: View {
                                 CDBusyLabel(title: fix.label, systemImage: nil, busy: fixing?.rawValue == fix.action)
                             }
                             .buttonStyle(.cdSecondaryCompact)
-                            .disabled(disabled)
+                            .disabled(disabled || (connectLocked && fix.action == DoctorAction.connect.rawValue))
                         }
                     }
                 }

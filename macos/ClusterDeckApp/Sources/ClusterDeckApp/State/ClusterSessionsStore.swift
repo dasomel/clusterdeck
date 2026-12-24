@@ -23,6 +23,10 @@ final class ClusterSessionsStore {
     @ObservationIgnored private let api: ClusterDeckAPI
     @ObservationIgnored private let banner: StatusStore?
     @ObservationIgnored private let profiles: ProfilesStore?
+    /// A "Connect all failing" run is in progress.
+    private(set) var connectingAll = false
+    /// Cancel was pressed: the run stops once the Connect in flight returns (the core cannot abort it).
+    private(set) var cancellingAll = false
 
     init(api: ClusterDeckAPI = .live, banner: StatusStore? = nil, profiles: ProfilesStore? = nil) {
         self.api = api
@@ -34,6 +38,7 @@ final class ClusterSessionsStore {
         if let existing = sessions[profile.id] { return existing }
         let session = ClusterSession(api: api, banner: banner, profiles: profiles)
         session.setProfile(profile)
+        session.batchRunning = { [weak self] in self?.connectingAll ?? false }
         sessions[profile.id] = session
         return session
     }
@@ -66,8 +71,40 @@ final class ClusterSessionsStore {
         await session.connect()
     }
 
+    /// Failing clusters that can connect without a typed password.
+    func failingDirect(_ list: [Profile]) -> [Profile] {
+        list.filter { ConnectRoute.of($0) == .direct && !session(for: $0).busy && health($0) == .failing }
+    }
+
+    /// One at a time, so that administrator prompts never stack. Each step re-reads the profile, which may
+    /// have been edited or deleted meanwhile. Stops at the first failure (e.g. a cancelled admin prompt).
+    func connectFailing(_ list: [Profile]) async {
+        guard !connectingAll else { return }
+        connectingAll = true
+        defer {
+            connectingAll = false
+            cancellingAll = false
+        }
+        for id in failingDirect(list).map(\.id) {
+            if cancellingAll { break }
+            guard let profile = (profiles?.profiles ?? list).first(where: { $0.id == id }),
+                  ConnectRoute.of(profile) == .direct else { continue }
+            let session = session(for: profile)
+            session.setProfile(profile)
+            guard !session.busy, health(profile) == .failing else { continue }
+            await session.connect(fromBatch: true)
+            if session.connectOutcome == .failed
+                || (session.connectOutcome == .warning && session.lastResult?.errors.isEmpty == false) { break }
+        }
+    }
+
+    func cancelConnectFailing() {
+        if connectingAll { cancellingAll = true }
+    }
+
     /// Banner buttons the session would ignore right now.
     func isBlocked(_ action: NextAction, profileId: String?) -> Bool {
+        if action == .retryConnect && connectingAll { return true }
         guard let id = profileId, let session = existing(id) else { return false }
         return switch action {
         case .diagnose: session.busy
