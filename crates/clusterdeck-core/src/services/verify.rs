@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use crate::services::process::CommandRunner;
+use crate::services::recreate::RecreateNotice;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -14,6 +15,9 @@ pub struct VerificationResult {
     pub kubernetes_version: Option<String>,
     pub api_endpoint: Option<String>,
     pub last_verified: Option<String>,
+    /// Set by Connect when it healed a recreated VM; `state::save_status` carries it forward.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recreated: Option<RecreateNotice>,
 }
 
 fn read_api_endpoint(kubeconfig_path: &Path) -> Option<String> {
@@ -47,6 +51,7 @@ fn parse_nodes_json(stdout: &str, api_endpoint: Option<String>) -> Option<Verifi
         kubernetes_version,
         api_endpoint,
         last_verified: Some(Utc::now().to_rfc3339()),
+        recreated: None,
     })
 }
 
@@ -134,6 +139,7 @@ pub(crate) async fn verify_cluster_clients(
             kubernetes_version: None,
             api_endpoint,
             last_verified: None,
+            recreated: None,
         },
         Some(format!("kubectl: {err_msg}; curl: {curl_detail}")),
         None,

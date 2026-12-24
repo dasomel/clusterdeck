@@ -34,6 +34,11 @@ struct ClusterDetail: View {
                 focusConnect: isVisible && (autoFocusConnect || session.wantsPasswordFocus),
                 onFocused: { section.focusConnectFor = nil; session.wantsPasswordFocus = false })
 
+            if let notice = session.status?.recreated ?? session.lastResult?.verification?.recreated {
+                RecreateNoticeBanner(profileId: profile.id, name: profile.name, notice: notice)
+                    .id(profile.id)
+            }
+
             PatchRail(steps: Rail.derive(profile: profile, lastResult: session.lastResult, status: session.status,
                                          activity: session.activity, progress: session.progress),
                       variant: .full)

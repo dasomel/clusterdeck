@@ -66,3 +66,27 @@ or every host was contacted). With an inconclusive SSH outcome, `ssh` keeps its 
 - Reason: an unchecked host is not a down host, and a real API result must not be lost.
 - Cost: the saved and returned `ssh` can be older than the rest of the result.
 - Escape hatch: a per-field "unknown" state in `VerificationResult`.
+
+## Amendment 2026-12-24: recreate notice
+
+Connect records what it healed on its own in an optional `recreated { detected_at, healed }` field
+of the saved status, and emits each item as a `warn` progress event (`resolve`, `ssh`,
+`kubeconfig`). The items are: a changed SSH host key that was pruned and re-learned, a
+local-runtime endpoint that moved, and a re-fetched kubeconfig whose cluster CA or API server
+differs (for bastion profiles only the CA, because the app chooses the server). The compared
+cluster is the current context's; only inline `certificate-authority-data` is compared, and a
+file-path `certificate-authority` is out of scope. A loopback endpoint (127.0.0.1, ::1,
+localhost) that only changed port is an ordinary Lima/Colima restart: it is logged as an `ok`
+progress event and is not recorded. Only host names,
+addresses and ports are recorded; CA and server are compared as in-memory hashes. A later status
+without a notice keeps the previous one for up to 7 days from `detected_at`; an older notice is
+dropped when state is loaded. The shell hides a notice the user dismissed, keyed by
+profile and `detected_at`.
+
+- Reason: a silently re-trusted host key or replaced CA should be visible to the user.
+- Cost: only Connect detects this. A key or endpoint already healed by an earlier Verify, Test
+  Connection, Doctor or Discovery run is not reported. A VM recreated behind the same loopback
+  address shows no endpoint item (only a host key or CA change reveals it), and a notice the user
+  has not seen within 7 days is lost.
+- Escape hatch: the field is optional and ignored by older builds, which drop it on their next
+  save; removing it needs no migration.

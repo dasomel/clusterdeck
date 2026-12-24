@@ -3,6 +3,7 @@
 use crate::services::paths::ClusterDeckPaths;
 use crate::services::tunnel::TunnelTarget;
 use crate::services::verify::VerificationResult;
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -16,22 +17,48 @@ pub struct StateFile {
     pub tunnels: BTreeMap<String, TunnelTarget>,
 }
 
+/// A recreate notice older than this is dropped, so it is not carried over forever.
+const RECREATE_NOTICE_TTL_DAYS: i64 = 7;
+
+fn notice_is_recent(detected_at: &str) -> bool {
+    DateTime::parse_from_rfc3339(detected_at).is_ok_and(|at| {
+        Utc::now().signed_duration_since(at) < Duration::days(RECREATE_NOTICE_TTL_DAYS)
+    })
+}
+
 pub fn load_state(paths: &ClusterDeckPaths) -> Result<StateFile, String> {
     let file = paths.state_file();
     if !file.exists() {
         return Ok(StateFile::default());
     }
     let content = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    serde_json::from_str(&content).map_err(|e| e.to_string())
+    let mut state: StateFile = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+    for status in state.profiles.values_mut() {
+        if status
+            .recreated
+            .as_ref()
+            .is_some_and(|notice| !notice_is_recent(&notice.detected_at))
+        {
+            status.recreated = None;
+        }
+    }
+    Ok(state)
 }
 
 pub fn save_status(
     paths: &ClusterDeckPaths,
     profile_id: &str,
-    result: VerificationResult,
+    mut result: VerificationResult,
 ) -> Result<(), String> {
     paths.ensure_dirs()?;
     let mut state = load_state(paths)?;
+    // A later status without a new notice must not erase one the user may not have seen.
+    if result.recreated.is_none() {
+        result.recreated = state
+            .profiles
+            .get(profile_id)
+            .and_then(|previous| previous.recreated.clone());
+    }
     state.profiles.insert(profile_id.to_string(), result);
     let json = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
     std::fs::write(paths.state_file(), json).map_err(|e| e.to_string())
@@ -119,10 +146,65 @@ mod tests {
             kubernetes_version: Some("v1.35.2".into()),
             api_endpoint: None,
             last_verified: Some("2026-08-24T00:00:00Z".into()),
+            recreated: None,
         };
         save_status(&paths, "cka", result.clone()).unwrap();
         let loaded = get_status(&paths, "cka").unwrap().unwrap();
         assert_eq!(loaded.node_count, Some(3));
+    }
+
+    #[test]
+    fn recreate_notice_is_optional_and_survives_later_saves() {
+        let paths = temp_paths("recreate");
+        let mut result: VerificationResult = serde_json::from_str(
+            r#"{"ssh":true,"kubeconfig":true,"kubernetes":true,"node_count":null,
+                "kubernetes_version":null,"api_endpoint":null,"last_verified":null}"#,
+        )
+        .unwrap();
+        assert!(result.recreated.is_none());
+        assert!(!serde_json::to_string(&result)
+            .unwrap()
+            .contains("recreated"));
+
+        let notice = crate::services::recreate::RecreateNotice {
+            detected_at: Utc::now().to_rfc3339(),
+            healed: vec!["SSH host key for cp1 changed — re-trusted".into()],
+        };
+        result.recreated = Some(notice.clone());
+        save_status(&paths, "cka", result.clone()).unwrap();
+        result.recreated = None;
+        save_status(&paths, "cka", result).unwrap();
+        let loaded = get_status(&paths, "cka").unwrap().unwrap();
+        assert_eq!(loaded.recreated, Some(notice));
+        std::fs::remove_dir_all(&paths.base).ok();
+    }
+
+    #[test]
+    fn expired_recreate_notice_is_dropped_and_recent_one_kept() {
+        let paths = temp_paths("recreate-ttl");
+        let status = |age_days: i64| -> VerificationResult {
+            serde_json::from_value(serde_json::json!({
+                "ssh": true, "kubeconfig": true, "kubernetes": true, "node_count": null,
+                "kubernetes_version": null, "api_endpoint": null, "last_verified": null,
+                "recreated": {
+                    "detected_at": (Utc::now() - Duration::days(age_days)).to_rfc3339(),
+                    "healed": ["x"],
+                },
+            }))
+            .unwrap()
+        };
+        save_status(&paths, "old", status(8)).unwrap();
+        save_status(&paths, "recent", status(6)).unwrap();
+        let without = VerificationResult {
+            recreated: None,
+            ..status(0)
+        };
+        save_status(&paths, "old", without.clone()).unwrap();
+        save_status(&paths, "recent", without).unwrap();
+        let state = load_state(&paths).unwrap();
+        assert!(state.profiles["old"].recreated.is_none());
+        assert!(state.profiles["recent"].recreated.is_some());
+        std::fs::remove_dir_all(&paths.base).ok();
     }
 
     #[test]

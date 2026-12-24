@@ -141,6 +141,83 @@ mod tests {
         }
     }
 
+    /// Command names of the dispatcher's match arms, each with its first argument key (if any),
+    /// read from the source so the table cannot rot.
+    fn dispatch_table() -> Vec<(&'static str, Option<&'static str>)> {
+        let source = include_str!("dispatch.rs");
+        let table: Vec<_> = source
+            .split("\n        \"")
+            .skip(1)
+            .filter_map(|arm| {
+                let (name, body) = arm.split_once("\" => {")?;
+                let key = body
+                    .split_once("arg(&args, \"")
+                    .and_then(|(_, rest)| rest.split_once('"'))
+                    .map(|(key, _)| key);
+                Some((name, key))
+            })
+            .collect();
+        // Every arm ends in `to_json(&out)`; a mismatch means the parser missed one.
+        assert_eq!(table.len(), source.matches("to_json(&out)").count());
+        table
+    }
+
+    async fn error_of(command: &str, args: &str) -> String {
+        invoke(command.into(), args.into())
+            .await
+            .unwrap_err()
+            .to_string()
+    }
+
+    /// Commands without arguments are not invoked: several touch the real system.
+    #[tokio::test]
+    async fn every_command_with_arguments_is_routed_and_rejects_a_bad_first_one() {
+        let table = dispatch_table();
+        let names: std::collections::HashSet<_> = table.iter().map(|(n, _)| n).collect();
+        assert_eq!(names.len(), table.len(), "duplicate command arm");
+        assert!(table.iter().filter(|(_, key)| key.is_some()).count() > 40);
+        for (name, key) in table {
+            let Some(key) = key else { continue };
+            // A fraction is no string, bool, integer, list or struct, so decoding fails before
+            // the command runs. A future f64 or raw-JSON first argument would break that.
+            let err = error_of(name, &format!(r#"{{"{key}":1.5}}"#)).await;
+            assert!(
+                err.starts_with(&format!("invalid argument `{key}`")),
+                "{name}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn argument_errors_name_the_missing_or_invalid_key() {
+        for (command, args, key) in [
+            ("get_profile_cmd", "{}", "profile_id"),
+            ("get_profile_status", r#"{"profile_id":7}"#, "profile_id"),
+            ("get_connect_progress", r#"{"profile_id":"x"}"#, "since"),
+            (
+                "get_connect_progress",
+                r#"{"profile_id":"x","since":-1}"#,
+                "since",
+            ),
+            ("suggest_dns_zones", r#"{"hosts":"a"}"#, "hosts"),
+            (
+                "get_user_kubeconfig_details",
+                r#"{"include_raw":"yes"}"#,
+                "include_raw",
+            ),
+            ("discover_hosts", r#"{"input":"x","port":70000}"#, "port"),
+        ] {
+            let err = error_of(command, args).await;
+            assert!(
+                err.contains(&format!("invalid argument `{key}`")),
+                "{command} {args}: {err}"
+            );
+        }
+        assert!(error_of("no_such_command", "{}")
+            .await
+            .contains("unknown command `no_such_command`"));
+    }
+
     #[test]
     fn ordinary_launch_is_not_a_cli_mode() {
         assert_eq!(run_cli_mode(vec![]), NOT_A_CLI_MODE);
