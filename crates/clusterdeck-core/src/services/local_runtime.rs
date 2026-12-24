@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::services::local_runtime_lifecycle::LocalRuntimeProvider;
 use crate::services::process::{CommandLimits, CommandRunner};
@@ -27,6 +28,61 @@ pub struct DiscoveredLocalHost {
     pub docker_context: Option<String>,
     #[serde(default)]
     pub volatile_forward: bool,
+    /// Vagrant only: the project directory, persisted into `Profile.local_runtime` so the
+    /// endpoint can be re-resolved at connect time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vagrant_project_dir: Option<String>,
+}
+
+/// Guest probe for the kubeconfig files a cluster install leaves behind.
+const GUEST_KUBECONFIG_SCRIPT: &str = "test -f /etc/rancher/k3s/k3s.yaml && echo HAS_K3S; \
+test -f /etc/rancher/rke2/rke2.yaml && echo HAS_RKE2; \
+test -f /etc/kubernetes/admin.conf && echo HAS_KUBEADM; \
+test -f /var/lib/k0s/pki/admin.conf && echo HAS_K0S; true";
+
+fn found_kubeconfig(stdout: &str) -> Option<&'static str> {
+    [
+        ("HAS_K3S", "/etc/rancher/k3s/k3s.yaml"),
+        ("HAS_RKE2", "/etc/rancher/rke2/rke2.yaml"),
+        ("HAS_KUBEADM", "/etc/kubernetes/admin.conf"),
+        ("HAS_K0S", "/var/lib/k0s/pki/admin.conf"),
+    ]
+    .into_iter()
+    .find(|(marker, _)| stdout.lines().any(|l| l.trim() == *marker))
+    .map(|(_, path)| path)
+}
+
+/// Bounded key-auth SSH command in a detected guest. `None` when a value is unsafe for argv, or
+/// the command fails or times out.
+async fn probe_guest(
+    runner: &dyn CommandRunner,
+    name: &str,
+    address: &str,
+    port: u16,
+    user: &str,
+    identity_file: Option<&str>,
+    script: &str,
+) -> Option<String> {
+    let safe = crate::services::validate::is_safe_ssh_identifier;
+    if !safe(address) || !safe(user) || identity_file.is_some_and(|k| !safe(k)) {
+        return None;
+    }
+    // Throwaway Host: build_ssh_target_args only reads address/port/user/identity_file.
+    let host = crate::services::config::Host {
+        name: name.to_string(),
+        address: address.to_string(),
+        port,
+        user: user.to_string(),
+        identity_file: identity_file.map(str::to_string),
+        auth: crate::services::config::AuthMode::Key,
+    };
+    let args = crate::services::ssh::build_ssh_target_args(&host, None, &[script]);
+    runner
+        .run_bounded("ssh", &args, CommandLimits::default())
+        .await
+        .ok()
+        .filter(|o| o.success)
+        .map(|o| o.stdout)
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -128,7 +184,7 @@ struct DockerContextRow {
 
 async fn detect_docker_contexts(runner: &dyn CommandRunner) -> HashSet<String> {
     let output = match runner
-        .run(
+        .run_bounded(
             "docker",
             &[
                 "context".into(),
@@ -136,6 +192,7 @@ async fn detect_docker_contexts(runner: &dyn CommandRunner) -> HashSet<String> {
                 "--format".into(),
                 "json".into(),
             ],
+            CommandLimits::default(),
         )
         .await
     {
@@ -153,10 +210,15 @@ async fn detect_docker_contexts(runner: &dyn CommandRunner) -> HashSet<String> {
 async fn detect_colima(
     runner: &dyn CommandRunner,
     docker_contexts: &HashSet<String>,
+    probe_kube: bool,
 ) -> Vec<DiscoveredLocalHost> {
     let mut out = Vec::new();
     let list_output = match runner
-        .run("colima", &["list".to_string(), "--json".to_string()])
+        .run_bounded(
+            "colima",
+            &["list".to_string(), "--json".to_string()],
+            CommandLimits::default(),
+        )
         .await
     {
         Ok(res) if res.success => res.stdout,
@@ -203,7 +265,10 @@ async fn detect_colima(
         let mut user = "root".to_string();
         let mut identity_file = None;
 
-        if let Ok(ssh_res) = runner.run("colima", &ssh_args).await {
+        if let Ok(ssh_res) = runner
+            .run_bounded("colima", &ssh_args, CommandLimits::default())
+            .await
+        {
             if ssh_res.success {
                 let parsed = parse_ssh_config_block(&ssh_res.stdout);
                 if let Some(h) = parsed.hostname {
@@ -222,34 +287,18 @@ async fn detect_colima(
         // Issue #168: k3s installed inside the guest while Colima's own kubernetes is disabled
         // leaves no "k3s" in the runtime string, so probe the running guest for its kubeconfig.
         // Failure/timeout keeps the previous "no kubeconfig source" result.
-        if !has_k8s
-            && status == "Running"
-            && crate::services::validate::is_safe_ssh_identifier(&address)
-            && crate::services::validate::is_safe_ssh_identifier(&user)
-            && identity_file
-                .as_ref()
-                .map(|k| crate::services::validate::is_safe_ssh_identifier(k))
-                .unwrap_or(true)
-        {
-            let probe_host = crate::services::config::Host {
-                name: entry.name.clone(),
-                address: address.clone(),
+        if probe_kube && !has_k8s && status == "Running" {
+            has_k8s = probe_guest(
+                runner,
+                &entry.name,
+                &address,
                 port,
-                user: user.clone(),
-                identity_file: identity_file.clone(),
-                auth: crate::services::config::AuthMode::Key,
-            };
-            let probe_args = crate::services::ssh::build_ssh_target_args(
-                &probe_host,
-                None,
-                &["test -f /etc/rancher/k3s/k3s.yaml && echo HAS_K3S || true"],
-            );
-            if let Ok(res) = runner
-                .run_bounded("ssh", &probe_args, CommandLimits::default())
-                .await
-            {
-                has_k8s = res.success && res.stdout.contains("HAS_K3S");
-            }
+                &user,
+                identity_file.as_deref(),
+                "test -f /etc/rancher/k3s/k3s.yaml && echo HAS_K3S || true",
+            )
+            .await
+            .is_some_and(|out| out.contains("HAS_K3S"));
         }
 
         let host_name = if entry.name == "default" {
@@ -301,6 +350,7 @@ async fn detect_colima(
             disk_bytes: entry.disk,
             docker_context,
             volatile_forward: false,
+            vagrant_project_dir: None,
         });
     }
     out
@@ -333,26 +383,24 @@ struct LimaListRow {
     disk: Option<u64>,
 }
 
-async fn detect_lima(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> {
+async fn detect_lima(runner: &dyn CommandRunner, probe_kube: bool) -> Vec<DiscoveredLocalHost> {
     let mut out = Vec::new();
     let list_output = match runner
-        .run("limactl", &["list".to_string(), "--json".to_string()])
+        .run_bounded(
+            "limactl",
+            &["list".to_string(), "--json".to_string()],
+            CommandLimits::default(),
+        )
         .await
     {
         Ok(res) if res.success => res.stdout,
         _ => return out,
     };
 
-    for line in list_output.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let entry: LimaListRow = match serde_json::from_str(line) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-
+    let rows = list_output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<LimaListRow>(line.trim()).ok());
+    let hosts = rows.map(|entry| async move {
         let status = entry.status.unwrap_or_else(|| "Unknown".to_string());
         let address = entry.ssh_address.unwrap_or_else(|| "127.0.0.1".to_string());
         let port = entry.ssh_local_port.unwrap_or(0);
@@ -364,7 +412,27 @@ async fn detect_lima(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> {
 
         let host_name = format!("lima-{}", entry.name);
 
-        out.push(DiscoveredLocalHost {
+        let mut kube_remote_path = None;
+        if probe_kube
+            && status == "Running"
+            && port != 0
+            && crate::services::validate::is_safe_ssh_identifier(&entry.name)
+        {
+            kube_remote_path = probe_guest(
+                runner,
+                &entry.name,
+                &address,
+                port,
+                &user,
+                entry.identity_file.as_deref(),
+                GUEST_KUBECONFIG_SCRIPT,
+            )
+            .await
+            .and_then(|out| found_kubeconfig(&out));
+        }
+        let kube_context = kube_remote_path.map(|_| host_name.clone());
+
+        DiscoveredLocalHost {
             provider: "Lima".to_string(),
             instance_name: entry.name,
             status,
@@ -374,16 +442,18 @@ async fn detect_lima(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> {
             user,
             identity_file: entry.identity_file,
             runtime: None,
-            kube_context: None,
-            kube_remote_path: None,
+            kube_context,
+            kube_remote_path: kube_remote_path.map(str::to_string),
             arch: entry.arch,
             cpus: entry.cpus,
             memory_bytes: entry.memory,
             disk_bytes: entry.disk,
             docker_context: None,
             volatile_forward: false,
-        });
-    }
+            vagrant_project_dir: None,
+        }
+    });
+    out.extend(futures::future::join_all(hosts).await);
     out
 }
 
@@ -716,6 +786,25 @@ pub(crate) fn vagrant_instance_name(directory: &str, machine: &str) -> String {
     format!("{}/{}", vagrant_project_name(directory), machine)
 }
 
+/// Case-insensitive. `server` counts only alone or behind a distribution prefix, so that
+/// `nfs-server` / `db-server` are not mistaken for a control plane.
+pub(crate) fn is_control_plane_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.contains("master") || name.contains("control") {
+        return true;
+    }
+    let words: Vec<&str> = name
+        .split(['-', '_'])
+        .map(|t| t.trim_end_matches(|c: char| c.is_ascii_digit()))
+        .filter(|t| !t.is_empty())
+        .collect();
+    words.contains(&"cp")
+        || (words.contains(&"server")
+            && words
+                .iter()
+                .all(|w| matches!(*w, "server" | "k3s" | "k8s" | "rke" | "kube")))
+}
+
 async fn detect_vagrant(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> {
     let mut out = Vec::new();
     // Vagrant absent, failing or hung (DISCOVERY_TIMEOUT) simply means no Vagrant entries.
@@ -726,6 +815,9 @@ async fn detect_vagrant(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> 
     let local_contexts =
         crate::services::kube_import::list_local_kube_contexts().unwrap_or_default();
 
+    // (project directory, index in `out`, kubeconfig path) of machines that have one.
+    let mut found: Vec<(String, usize, &str)> = Vec::new();
+
     for entry in entries {
         // entry.id is untrusted `vagrant global-status` output and reaches `vagrant ssh-config`
         // argv; same rule as the delete path.
@@ -734,32 +826,23 @@ async fn detect_vagrant(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> 
         }
 
         let is_running = entry.state.eq_ignore_ascii_case("running");
-        let project_name = vagrant_project_name(&entry.directory);
 
-        let (static_ip, static_has_k3s) =
-            find_static_vagrant_info(Path::new(&entry.directory), &entry.name);
-        let mut has_k3s = static_has_k3s;
-
-        let is_master = entry.name.contains("master") || entry.name.contains("control");
-        let kube_ctx_match = local_contexts
-            .iter()
-            .find(|c| c.context_name == project_name || c.context_name.contains(&project_name))
-            .map(|c| c.context_name.clone());
-
-        let kube_context = if is_master {
-            kube_ctx_match.or_else(|| Some(project_name.clone()))
-        } else {
-            None
-        };
+        let (static_ip, _) = find_static_vagrant_info(Path::new(&entry.directory), &entry.name);
+        let mut guest_kubeconfig = None;
 
         let mut address = "127.0.0.1".to_string();
         let mut port = 22;
         let mut user = "vagrant".to_string();
         let mut identity_file = None;
+        let mut has_endpoint = false;
 
         if is_running {
             if let Ok(ssh_res) = runner
-                .run("vagrant", &["ssh-config".to_string(), entry.id.clone()])
+                .run_bounded(
+                    "vagrant",
+                    &["ssh-config".to_string(), entry.id.clone()],
+                    CommandLimits::default(),
+                )
                 .await
             {
                 if ssh_res.success {
@@ -775,6 +858,7 @@ async fn detect_vagrant(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> 
                             user = u;
                         }
                         identity_file = b.identity_file;
+                        has_endpoint = true;
                     }
                 }
             }
@@ -799,45 +883,25 @@ async fn detect_vagrant(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> 
             }
         }
 
-        // Live probe running machine for private network IP and k3s
-        if is_running
-            && crate::services::validate::is_safe_ssh_identifier(&address)
-            && crate::services::validate::is_safe_ssh_identifier(&user)
-        {
-            let safe_key = identity_file
-                .as_ref()
-                .map(|k| crate::services::validate::is_safe_ssh_identifier(k))
-                .unwrap_or(true);
-
-            if safe_key {
-                // Throwaway Host: build_ssh_target_args only reads address/port/user/identity_file,
-                // so `name` just needs to be present, not meaningful outside this probe call.
-                let probe_host = crate::services::config::Host {
-                    name: entry.name.clone(),
-                    address: address.clone(),
-                    port,
-                    user: user.clone(),
-                    identity_file: identity_file.clone(),
-                    auth: crate::services::config::AuthMode::Key,
-                };
-                let probe_args = crate::services::ssh::build_ssh_target_args(
-                    &probe_host,
-                    None,
-                    &["ip -4 -o addr show; test -f /etc/rancher/k3s/k3s.yaml && echo HAS_K3S || true"],
-                );
-
-                if let Ok(probe_res) = runner.run("ssh", &probe_args).await {
-                    if probe_res.success {
-                        if probe_res.stdout.contains("HAS_K3S") {
-                            has_k3s = true;
-                        }
-                        if let Some(priv_ip) =
-                            extract_private_network_ip(&probe_res.stdout, &address)
-                        {
-                            address = priv_ip;
-                            port = 22;
-                        }
-                    }
+        // Live probe for private network IP and kubeconfig files. Without ssh-config (stale
+        // "running" cache) the 127.0.0.1:22 default is this Mac, not the guest.
+        if has_endpoint {
+            let script = format!("ip -4 -o addr show; {GUEST_KUBECONFIG_SCRIPT}");
+            if let Some(out) = probe_guest(
+                runner,
+                &entry.name,
+                &address,
+                port,
+                &user,
+                identity_file.as_deref(),
+                &script,
+            )
+            .await
+            {
+                guest_kubeconfig = found_kubeconfig(&out);
+                if let Some(priv_ip) = extract_private_network_ip(&out, &address) {
+                    address = priv_ip;
+                    port = 22;
                 }
             }
         }
@@ -860,15 +924,9 @@ async fn detect_vagrant(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> 
         // whose final address is still loopback as not directly persistable.
         let volatile_forward = crate::services::inventory::identity::is_loopback_address(&address);
 
-        let kube_remote_path = if is_master {
-            if has_k3s {
-                Some("/etc/rancher/k3s/k3s.yaml".to_string())
-            } else {
-                Some("/etc/kubernetes/admin.conf".to_string())
-            }
-        } else {
-            None
-        };
+        if let Some(path) = guest_kubeconfig {
+            found.push((entry.directory.clone(), out.len(), path));
+        }
 
         let status = if is_running {
             "Running".to_string()
@@ -886,17 +944,49 @@ async fn detect_vagrant(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> 
             user,
             identity_file,
             runtime: Some(format!("vagrant ({})", entry.provider)),
-            kube_context,
-            kube_remote_path,
+            kube_context: None,
+            kube_remote_path: None,
             arch: None,
             cpus: None,
             memory_bytes: None,
             disk_bytes: None,
             docker_context: None,
             volatile_forward,
+            vagrant_project_dir: persistable_vagrant_dir(&entry.directory),
         });
     }
+
+    // One kubeconfig per project: a control-plane name wins among the machines that have a file.
+    let mut done = HashSet::new();
+    for (dir, first, path) in &found {
+        if !done.insert(dir) {
+            continue;
+        }
+        let (index, path) = found
+            .iter()
+            .filter(|f| &f.0 == dir)
+            .find(|f| is_control_plane_name(&out[f.1].host_name))
+            .map_or((*first, *path), |f| (f.1, f.2));
+        let project_name = vagrant_project_name(dir);
+        out[index].kube_remote_path = Some(path.to_string());
+        out[index].kube_context = Some(
+            local_contexts
+                .iter()
+                .find(|c| c.context_name.contains(&project_name))
+                .map_or_else(|| project_name.clone(), |c| c.context_name.clone()),
+        );
+    }
     out
+}
+
+/// The canonical form of a `global-status` directory, which is what `Profile.local_runtime`
+/// accepts; `None` when even that is not a safe `VAGRANT_CWD`.
+pub(crate) fn persistable_vagrant_dir(directory: &str) -> Option<String> {
+    let dir = std::fs::canonicalize(directory)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+        .unwrap_or_else(|| directory.to_string());
+    crate::services::validate::is_safe_vagrant_project_dir(&dir).then_some(dir)
 }
 
 pub async fn detect_local_hosts(
@@ -905,8 +995,8 @@ pub async fn detect_local_hosts(
     // Colima, Lima, and Vagrant detection are independent of each other - run concurrently.
     let docker_contexts = detect_docker_contexts(runner).await;
     let (colima, lima, vagrant) = tokio::join!(
-        detect_colima(runner, &docker_contexts),
-        detect_lima(runner),
+        detect_colima(runner, &docker_contexts, true),
+        detect_lima(runner, true),
         detect_vagrant(runner)
     );
 
@@ -924,9 +1014,11 @@ pub(crate) async fn detect_provider_hosts(
     match provider {
         LocalRuntimeProvider::Colima => {
             let docker_contexts = detect_docker_contexts(runner).await;
-            detect_colima(runner, &docker_contexts).await
+            detect_colima(runner, &docker_contexts, true).await
         }
-        LocalRuntimeProvider::Lima => detect_lima(runner).await,
+        // Lifecycle re-checks need no guest kubeconfig probe.
+        LocalRuntimeProvider::Lima => detect_lima(runner, false).await,
+        LocalRuntimeProvider::Vagrant => detect_vagrant(runner).await,
     }
 }
 
@@ -935,6 +1027,9 @@ pub(crate) async fn detect_provider_hosts(
 /// SSH port (and can move the forwarded address) on every VM restart, so a port saved into the
 /// `Profile` at creation time goes stale; using it verbatim is what makes Test Connection/Connect
 /// fail with "Connection refused" after a restart.
+///
+/// Vagrant sources re-run `vagrant ssh-config` in the project directory (plus a private-IP probe
+/// for forwarded/NAT endpoints); a loopback forward is never written to the profile.
 ///
 /// Returns whether any host field was actually changed. `profile.local_runtime == None` is a
 /// no-op that runs no command at all. If the instance is missing from discovery, not `Running`,
@@ -966,11 +1061,10 @@ pub async fn refresh_local_runtime_endpoint_detailed(
     };
 
     let discovered = match source.provider {
-        crate::services::local_runtime_lifecycle::LocalRuntimeProvider::Colima => {
-            detect_colima(runner, &HashSet::new()).await
-        }
-        crate::services::local_runtime_lifecycle::LocalRuntimeProvider::Lima => {
-            detect_lima(runner).await
+        LocalRuntimeProvider::Colima => detect_colima(runner, &HashSet::new(), false).await,
+        LocalRuntimeProvider::Lima => detect_lima(runner, false).await,
+        LocalRuntimeProvider::Vagrant => {
+            return refresh_vagrant_endpoints(runner, profile, &source.instance).await
         }
     };
 
@@ -982,12 +1076,8 @@ pub async fn refresh_local_runtime_endpoint_detailed(
     };
     if entry.status != "Running" {
         let (name, start_hint) = match source.provider {
-            crate::services::local_runtime_lifecycle::LocalRuntimeProvider::Colima => {
-                ("Colima", format!("`colima start -p {}`", source.instance))
-            }
-            crate::services::local_runtime_lifecycle::LocalRuntimeProvider::Lima => {
-                ("Lima", format!("`limactl start {}`", source.instance))
-            }
+            LocalRuntimeProvider::Lima => ("Lima", format!("`limactl start {}`", source.instance)),
+            _ => ("Colima", format!("`colima start -p {}`", source.instance)),
         };
         return EndpointRefresh::NotRunning(format!(
             "{name} VM '{}' is {} — start it first (Infrastructure → Start, or {start_hint})",
@@ -1030,6 +1120,172 @@ pub async fn refresh_local_runtime_endpoint_detailed(
     if entry.identity_file.is_some() && host.identity_file != entry.identity_file {
         host.identity_file = entry.identity_file;
         changed = true;
+    }
+    if changed {
+        EndpointRefresh::Updated
+    } else {
+        EndpointRefresh::Unchanged
+    }
+}
+
+// D-refresh-budget (ADR-0012 amendment): one host's worst case is two `ssh-config` calls plus one
+// probe (22s), which must stay well under `commands::connection`'s 30s refresh timeout. Hosts run
+// concurrently.
+const VAGRANT_SSH_CONFIG_TIMEOUT: Duration = Duration::from_secs(8);
+const VAGRANT_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+
+enum VagrantEndpoint {
+    /// `(address, port, user, identity_file)`.
+    Found(String, u16, String, Option<String>),
+    /// Vagrant says this machine cannot be reached over SSH (not created, powered off, ...).
+    NotReady(String),
+    /// Nothing persistable (timeout, unknown failure, or only a loopback/NAT forward).
+    Unknown,
+}
+
+async fn resolve_vagrant_endpoint(
+    runner: &dyn CommandRunner,
+    dir: &Path,
+    host_name: &str,
+    single_host: bool,
+) -> VagrantEndpoint {
+    use crate::services::inventory::identity::is_reachable_address;
+    use crate::services::inventory::providers::{vagrant_ssh_config_checked, SshConfigFailure};
+
+    let mut machine = host_name.to_string();
+    let mut ssh =
+        vagrant_ssh_config_checked(runner, dir, &machine, VAGRANT_SSH_CONFIG_TIMEOUT).await;
+    // A renamed host in a one-machine project still maps to that machine. Not after a timeout:
+    // a second hung call would not fit the budget.
+    if single_host && matches!(ssh, Err(SshConfigFailure::Other)) {
+        if let Some(only) = sole_vagrant_machine(dir).filter(|m| m != host_name) {
+            machine = only;
+            ssh =
+                vagrant_ssh_config_checked(runner, dir, &machine, VAGRANT_SSH_CONFIG_TIMEOUT).await;
+        }
+    }
+    let ssh = match ssh {
+        Ok(ssh) => ssh,
+        Err(SshConfigFailure::NotReady) => return VagrantEndpoint::NotReady(machine),
+        Err(_) => return VagrantEndpoint::Unknown,
+    };
+
+    // VMware's ssh-config HostName is nondeterministic (forward or DHCP NAT), see profile_sync,
+    // whose order this follows: static IP, then probe, then a reachable ssh-config address.
+    let vmware = ["vmware_desktop", "vmware_fusion"].iter().any(|p| {
+        dir.join(".vagrant/machines")
+            .join(&machine)
+            .join(p)
+            .is_dir()
+    });
+    let endpoint = if vmware || !is_reachable_address(&ssh.address) {
+        let mut found = find_static_vagrant_info(dir, &machine)
+            .0
+            .filter(|ip| is_reachable_address(ip));
+        if found.is_none() {
+            // Bounds the host-key retry inside the probe as well.
+            found = tokio::time::timeout(
+                VAGRANT_PROBE_TIMEOUT,
+                crate::services::inventory::probe_private_ip(
+                    runner,
+                    &machine,
+                    &ssh.address,
+                    ssh.port,
+                    &ssh.user,
+                    ssh.identity_file.clone(),
+                ),
+            )
+            .await
+            .ok()
+            .flatten()
+            .filter(|ip| is_reachable_address(ip));
+        }
+        found
+            .map(|ip| (ip, 22))
+            .or_else(|| is_reachable_address(&ssh.address).then(|| (ssh.address.clone(), ssh.port)))
+    } else {
+        Some((ssh.address.clone(), ssh.port))
+    };
+    match endpoint {
+        Some((address, port)) => VagrantEndpoint::Found(address, port, ssh.user, ssh.identity_file),
+        None => VagrantEndpoint::Unknown,
+    }
+}
+
+/// The name of the project's only machine, if it has exactly one.
+fn sole_vagrant_machine(dir: &Path) -> Option<String> {
+    let mut names = std::fs::read_dir(dir.join(".vagrant/machines"))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok());
+    let first = names.next()?;
+    names.next().is_none().then_some(first)
+}
+
+async fn refresh_vagrant_endpoints(
+    runner: &dyn CommandRunner,
+    profile: &mut crate::services::config::Profile,
+    project_dir: &str,
+) -> EndpointRefresh {
+    let dir = Path::new(project_dir);
+    // VAGRANT_CWD evaluates the Vagrantfile there (Ruby), and searches parents when it is missing.
+    // `.vagrant/machines` shows that the user already ran `vagrant up` in this directory.
+    if !crate::services::validate::is_safe_vagrant_project_dir(project_dir)
+        || !dir.join("Vagrantfile").is_file()
+        || !dir.join(".vagrant/machines").is_dir()
+    {
+        return EndpointRefresh::Unchanged;
+    }
+    let single_host = profile.hosts.len() == 1;
+    let resolved = futures::future::join_all(
+        profile
+            .hosts
+            .iter()
+            .map(|h| resolve_vagrant_endpoint(runner, dir, &h.name, single_host)),
+    )
+    .await;
+
+    // Fail fast when the machine that matters is down: the control plane, else every host.
+    let control_plane = profile
+        .kubeconfig
+        .as_ref()
+        .and_then(|k| profile.hosts.iter().position(|h| h.name == k.control_plane));
+    let down = match control_plane {
+        Some(i) => match &resolved[i] {
+            VagrantEndpoint::NotReady(machine) => Some(machine.clone()),
+            _ => None,
+        },
+        None => resolved
+            .iter()
+            .map(|r| match r {
+                VagrantEndpoint::NotReady(machine) => Some(machine.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .and_then(|all| all.into_iter().next()),
+    };
+
+    let mut changed = false;
+    for (host, endpoint) in profile.hosts.iter_mut().zip(resolved) {
+        let VagrantEndpoint::Found(address, port, user, identity_file) = endpoint else {
+            continue;
+        };
+        if host.address != address || host.port != port {
+            host.address = address;
+            host.port = port;
+            changed = true;
+        }
+        // Vagrant's key belongs to Vagrant's user; a custom login keeps its own key.
+        if host.user == user && identity_file.is_some() && host.identity_file != identity_file {
+            host.identity_file = identity_file;
+            changed = true;
+        }
+    }
+    if let Some(machine) = down {
+        return EndpointRefresh::NotRunning(format!(
+            "Vagrant machine '{machine}' is not running — start it first (`vagrant up {machine}` in {project_dir})"
+        ));
     }
     if changed {
         EndpointRefresh::Updated
@@ -1253,9 +1509,12 @@ Host master-1
             result[3].runtime.as_deref(),
             Some("vagrant (vmware_fusion)")
         );
+        // No kubeconfig file was found (the fixture answers no SSH probe), so none is offered.
+        assert_eq!(result[3].kube_remote_path, None);
+        assert_eq!(result[3].kube_context, None);
         assert_eq!(
-            result[3].kube_remote_path.as_deref(),
-            Some("/etc/kubernetes/admin.conf")
+            result[3].vagrant_project_dir.as_deref(),
+            Some("/Users/m/projects/mycluster")
         );
     }
 
@@ -1451,7 +1710,7 @@ K8S_VERSION="1.36" # k3s channel
             calls: Mutex::new(Vec::new()),
         };
 
-        let result = detect_colima(&runner, &HashSet::new()).await;
+        let result = detect_colima(&runner, &HashSet::new(), true).await;
         // The hostile row is dropped; only "default" survives.
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].instance_name, "default");
@@ -1508,7 +1767,7 @@ K8S_VERSION="1.36" # k3s channel
             probe_stdout,
             calls: Mutex::new(Vec::new()),
         };
-        let result = detect_colima(&runner, &HashSet::new()).await;
+        let result = detect_colima(&runner, &HashSet::new(), true).await;
         let ssh_calls = runner
             .calls
             .lock()
@@ -1796,3 +2055,7 @@ Host master-1
         assert!(calls.iter().all(|(bin, _)| bin == "limactl"));
     }
 }
+
+#[cfg(test)]
+#[path = "local_runtime_reconnect_tests.rs"]
+mod reconnect_tests;

@@ -125,7 +125,7 @@ fn delete_command(t: &DeleteTarget) -> Result<DeleteCommand, String> {
             let dir = t
                 .project_dir
                 .as_deref()
-                .filter(|d| validate::is_safe_vagrant_project_dir(d))
+                .filter(|d| validate::is_plain_vagrant_project_dir(d))
                 .ok_or_else(|| format!("invalid Vagrant project directory for {name}"))?;
             if !validate::is_safe_local_runtime_instance_name(&name) {
                 return Err(format!("invalid Vagrant machine name: {name}"));

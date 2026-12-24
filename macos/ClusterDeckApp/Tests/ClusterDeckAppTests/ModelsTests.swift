@@ -34,6 +34,11 @@ final class ModelsTests: XCTestCase {
         XCTAssertNil(m.gatewayAddress)
     }
 
+    func testVagrantSourceRoundTrips() throws {
+        let source = try roundTrip(#"{"provider":"vagrant","instance":"/proj/lab"}"#, as: LocalRuntimeSource.self)
+        XCTAssertEqual(source.provider, .vagrant)
+    }
+
     func testProfileEncodesSnakeCaseKeysAndEnumRawValues() throws {
         var p = Profile(id: "a", name: "A")
         p.hostMapping = .localDns

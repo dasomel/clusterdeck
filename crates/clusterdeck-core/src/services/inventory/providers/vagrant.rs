@@ -63,8 +63,43 @@ pub async fn vagrant_ssh_config(
     project_dir: &Path,
     machine: &str,
 ) -> Option<VagrantSsh> {
+    let timeout = CommandLimits::default().timeout;
+    vagrant_ssh_config_checked(runner, project_dir, machine, timeout)
+        .await
+        .ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshConfigFailure {
+    /// Vagrant reports the machine as not up (not created, powered off, ...).
+    NotReady,
+    TimedOut,
+    Other,
+}
+
+/// Messages from Vagrant 2.4.9's `templates/locales/en.yml`; output may be hard-wrapped.
+fn is_not_ready(stderr: &str) -> bool {
+    let text = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    [
+        "not yet ready for SSH",
+        "has not yet been created",
+        "VM not created",
+        "VM is not currently running",
+        "VM is powered off",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
+}
+
+/// `vagrant_ssh_config` with a caller-chosen time limit and the reason for a failure.
+pub async fn vagrant_ssh_config_checked(
+    runner: &dyn CommandRunner,
+    project_dir: &Path,
+    machine: &str,
+    timeout: std::time::Duration,
+) -> Result<VagrantSsh, SshConfigFailure> {
     if !validate::is_safe_path_segment(machine) || !is_plain_project_dir(project_dir) {
-        return None;
+        return Err(SshConfigFailure::Other);
     }
     let env = [(
         "VAGRANT_CWD".to_string(),
@@ -75,12 +110,31 @@ pub async fn vagrant_ssh_config(
             "vagrant",
             &["ssh-config".to_string(), machine.to_string()],
             &env,
-            CommandLimits::default(),
+            CommandLimits {
+                timeout,
+                ..CommandLimits::default()
+            },
         )
         .await
-        .ok()
-        .filter(|o| o.success)?;
-    let block = crate::services::local_runtime::parse_ssh_config_blocks(&out.stdout)
+        .map_err(|e| {
+            if e == "command timed out" {
+                SshConfigFailure::TimedOut
+            } else {
+                SshConfigFailure::Other
+            }
+        })?;
+    if !out.success {
+        return Err(if is_not_ready(&out.stderr) {
+            SshConfigFailure::NotReady
+        } else {
+            SshConfigFailure::Other
+        });
+    }
+    parse_vagrant_ssh(&out.stdout).ok_or(SshConfigFailure::Other)
+}
+
+fn parse_vagrant_ssh(stdout: &str) -> Option<VagrantSsh> {
+    let block = crate::services::local_runtime::parse_ssh_config_blocks(stdout)
         .into_iter()
         .next()?;
     let address = block

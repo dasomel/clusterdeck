@@ -70,6 +70,11 @@ ClusterDeck designs state to be backward-tolerable, but downgrades below schema 
 ### 2.2 Downgrading Below 0.4.0
 - Versions prior to 0.4.0 do not use isolated kubeconfigs under `~/.clusterdeck/kubeconfigs/`. Existing cluster connections may require clicking **Connect** again to re-fetch kubeconfigs.
 
+### 2.3 Vagrant-sourced Profiles
+- **Context:** Profiles can record `local_runtime: {provider: vagrant, instance: <project directory>}` ([ADR-0012 amendment](adr/0012-local-runtime-delete.md)).
+- **Behavior on Downgrade:** Builds without this provider treat such a profile as invalid and hide it. Its data stays in `profiles.yaml`. While it is there, those builds also keep resolver protection on (1.3) and refuse to create a profile from an environment.
+- **Recovery:** Upgrade again, or remove the profile's `local_runtime` block.
+
 ---
 
 ## 3. Code Signing & Gatekeeper Policy

@@ -16,7 +16,7 @@ use crate::services::store;
 
 /// Asks the running VM (over its forwarded SSH endpoint) for its private-network address, using
 /// the same scoring as `local_runtime::detect_vagrant`.
-async fn probe_private_ip(
+pub(crate) async fn probe_private_ip(
     runner: &dyn CommandRunner,
     name: &str,
     address: &str,
@@ -234,12 +234,18 @@ pub async fn build_target(
         "/etc/kubernetes/admin.conf".to_string()
     };
 
+    let source = LocalRuntimeSource {
+        provider: crate::services::local_runtime_lifecycle::LocalRuntimeProvider::Vagrant,
+        instance: crate::services::local_runtime::persistable_vagrant_dir(environment)
+            .unwrap_or_else(|| environment.to_string()),
+    };
+
     Ok(Target {
         vagrant_project_dir: Some(dir.to_path_buf()),
         id,
         name: format!("{base} (Vagrant)"),
         hosts,
-        local_runtime: None,
+        local_runtime: source.is_safe().then_some(source),
         kubeconfig_path,
         context: base,
     })
@@ -455,6 +461,8 @@ profiles:
         };
         let target = target_for(&runner, &["127.0.0.1"]).await.unwrap();
         assert!(target.vagrant_project_dir.is_some());
+        let source = target.local_runtime.as_ref().unwrap();
+        assert!(source.is_safe() && source.instance.ends_with(&std::process::id().to_string()));
         let host = &target.hosts[0];
         assert_eq!(
             (host.address.as_str(), host.port, host.user.as_str()),

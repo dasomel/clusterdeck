@@ -57,7 +57,7 @@ struct ProfileEditorDraft: Hashable, Sendable {
 struct ProfileEditorDetectedGroup: Identifiable, Hashable, Sendable {
     var name: String
     var items: [DiscoveredLocalHost]
-    var id: String { name }
+    var id: String { name + "\u{0}" + (items.first?.vagrantProjectDir ?? "") }
 }
 
 @MainActor @Observable
@@ -179,6 +179,7 @@ final class ProfileEditorModel {
         switch h.provider {
         case "Colima": LocalRuntimeSource(provider: .colima, instance: h.instanceName)
         case "Lima": LocalRuntimeSource(provider: .lima, instance: h.instanceName)
+        case "Vagrant": h.vagrantProjectDir.map { LocalRuntimeSource(provider: .vagrant, instance: $0) }
         default: nil
         }
     }
@@ -201,7 +202,10 @@ final class ProfileEditorModel {
             let key = d.instanceName.contains("/")
                 ? "\(d.provider): \(Self.deriveProjectName(d))"
                 : "\(d.provider) (\(d.instanceName))"
-            if let i = groups.firstIndex(where: { $0.name == key }) { groups[i].items.append(d) }
+            // Two Vagrant projects with the same folder name stay separate groups.
+            if let i = groups.firstIndex(where: {
+                $0.name == key && $0.items.first?.vagrantProjectDir == d.vagrantProjectDir
+            }) { groups[i].items.append(d) }
             else { groups.append(.init(name: key, items: [d])) }
         }
         return groups
@@ -220,12 +224,28 @@ final class ProfileEditorModel {
         }
     }
 
+    static func isControlPlaneName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        if lower.contains("master") || lower.contains("control") { return true }
+        let words = lower.split { $0 == "-" || $0 == "_" }
+            .map { String($0.reversed().drop(while: \.isNumber).reversed()) }
+            .filter { !$0.isEmpty }
+        return words.contains("cp")
+            || (words.contains("server") && words.allSatisfy { ["server", "k3s", "k8s", "rke", "kube"].contains($0) })
+    }
+
+    /// Kubeconfig is newly enabled only when detection found a file. An empty detection never turns
+    /// an existing one off; a dangling control plane is remapped to a host that exists.
     private func applyKubeconfigIfPresent(_ source: DiscoveredLocalHost) {
-        guard let ctx = source.kubeContext, !ctx.isEmpty else { return }
-        draft.useKubeconfig = true
-        draft.kubeControlPlane = source.hostName
-        draft.kubeContext = ctx
-        if let path = source.kubeRemotePath, !path.isEmpty { draft.kubeRemotePath = path }
+        if let ctx = source.kubeContext, !ctx.isEmpty, let path = source.kubeRemotePath, !path.isEmpty {
+            draft.useKubeconfig = true
+            draft.kubeControlPlane = source.hostName
+            draft.kubeContext = ctx
+            draft.kubeRemotePath = path
+        }
+        guard draft.useKubeconfig, !draft.hosts.contains(where: { $0.name == draft.kubeControlPlane }) else { return }
+        let fallback = draft.hosts.first { Self.isControlPlaneName($0.name) } ?? draft.hosts.first
+        draft.kubeControlPlane = fallback?.name ?? ""
     }
 
     private func prefillIdentity(_ d: DiscoveredLocalHost) {
@@ -235,6 +255,7 @@ final class ProfileEditorModel {
     }
 
     func applyDetectedHost(_ detected: DiscoveredLocalHost) {
+        let previousSource = draft.localRuntime
         draft.localRuntime = Self.localRuntimeSource(detected)
         prefillIdentity(detected)
         let volatile = detected.volatileForward ?? false
@@ -244,11 +265,18 @@ final class ProfileEditorModel {
             $0.name == detected.hostName
                 || (!volatile && $0.address == detected.address && $0.port == String(detected.port))
         }) {
+            if draft.kubeControlPlane == draft.hosts[i].name { draft.kubeControlPlane = newHost.name }
             draft.hosts[i] = newHost
         } else if hosts.count == 1 && (hosts[0].address.isEmpty || hosts[0].name.hasPrefix("host-")) {
             draft.hosts = [newHost]
         } else {
             draft.hosts.append(newHost)
+        }
+        // Hosts from two Vagrant projects share machine names, so one project must not re-resolve both.
+        // A nil previous source means the other hosts were typed by hand: they are unbound too.
+        if draft.hosts.count > 1, previousSource != draft.localRuntime,
+           previousSource?.provider == .vagrant || draft.localRuntime?.provider == .vagrant {
+            draft.localRuntime = nil
         }
         applyKubeconfigIfPresent(detected)
         detectError = volatile ? Self.volatileForwardMessage([detected.hostName]) : nil
@@ -257,10 +285,13 @@ final class ProfileEditorModel {
 
     func applyAllFromGroup(_ items: [DiscoveredLocalHost]) {
         guard let first = items.first else { return }
-        draft.localRuntime = Self.localRuntimeSource(first)
+        // Bind the profile to a runtime only when every host comes from that same runtime.
+        let source = Self.localRuntimeSource(first)
+        draft.localRuntime = items.allSatisfy { Self.localRuntimeSource($0) == source } ? source : nil
         prefillIdentity(first)
         draft.hosts = items.map(Self.editorHost)
-        let master = items.first { $0.hostName.contains("master") || $0.hostName.contains("control") || $0.kubeContext != nil } ?? first
+        let master = items.first { !($0.kubeContext ?? "").isEmpty }
+            ?? items.first { Self.isControlPlaneName($0.hostName) } ?? first
         applyKubeconfigIfPresent(master)
         let volatileNames = items.filter { $0.volatileForward ?? false }.map(\.hostName)
         detectError = volatileNames.isEmpty ? nil : Self.volatileForwardMessage(volatileNames)

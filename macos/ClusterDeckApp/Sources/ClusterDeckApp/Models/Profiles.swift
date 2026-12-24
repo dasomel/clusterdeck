@@ -48,7 +48,7 @@ struct KubeconfigSource: Codable, Sendable, Hashable {
     var context: String
 }
 
-enum LocalRuntimeProvider: String, Codable, Sendable, Hashable { case colima, lima }
+enum LocalRuntimeProvider: String, Codable, Sendable, Hashable { case colima, lima, vagrant }
 
 struct LocalRuntimeSource: Codable, Sendable, Hashable {
     var provider: LocalRuntimeProvider

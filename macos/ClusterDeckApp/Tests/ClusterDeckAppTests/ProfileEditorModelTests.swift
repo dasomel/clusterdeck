@@ -23,6 +23,66 @@ final class ProfileEditorModelTests: XCTestCase {
 
     private func api(_ mock: MockBackend) -> ClusterDeckAPI { ClusterDeckAPI(backend: mock) }
 
+    func testControlPlaneNameRuleMatchesCore() {
+        for name in ["Master-1", "cp1", "server", "k3s-server-1"] {
+            XCTAssertTrue(ProfileEditorModel.isControlPlaneName(name), name)
+        }
+        for name in ["nfs-server", "db_server", "worker-1", "observer"] {
+            XCTAssertFalse(ProfileEditorModel.isControlPlaneName(name), name)
+        }
+    }
+
+    func testRedetectWithoutContextKeepsKubeconfigAndRemapsControlPlane() {
+        let m = ProfileEditorModel(initial: sample())
+        m.applyAllFromGroup([detected("node-1"), detected("server-1")])
+        XCTAssertTrue(m.draft.useKubeconfig)
+        XCTAssertEqual(m.draft.kubeControlPlane, "server-1")
+        XCTAssertEqual(m.draft.kubeContext, "lab")
+        XCTAssertEqual(m.draft.kubeRemotePath, "/etc/kubernetes/admin.conf")
+
+        let fresh = ProfileEditorModel(initial: nil)
+        fresh.applyDetectedHost(detected("node-1"))
+        XCTAssertFalse(fresh.draft.useKubeconfig)
+    }
+
+    func testVagrantDetectionPersistsProjectSource() {
+        var host = detected("m1", provider: "Vagrant")
+        host.vagrantProjectDir = "/proj"
+        let m = ProfileEditorModel(initial: nil)
+        m.applyDetectedHost(host)
+        XCTAssertEqual(m.buildProfile().localRuntime, LocalRuntimeSource(provider: .vagrant, instance: "/proj"))
+
+        var other = detected("m2", provider: "Vagrant", address: "10.0.0.6")
+        other.vagrantProjectDir = "/other"
+        m.applyDetectedHost(other)
+        XCTAssertNil(m.buildProfile().localRuntime)
+    }
+
+    func testVagrantHostAddedToHandTypedHostsLeavesProfileUnbound() {
+        let m = ProfileEditorModel(initial: sample())
+        var host = detected("default", provider: "Vagrant", address: "10.0.0.6")
+        host.vagrantProjectDir = "/proj"
+        m.applyDetectedHost(host)
+        XCTAssertEqual(m.draft.hosts.count, 2)
+        XCTAssertNil(m.buildProfile().localRuntime)
+    }
+
+    func testSameNamedVagrantProjectsStaySeparateAndUnbound() {
+        var a = detected("default", instance: "app/default", provider: "Vagrant")
+        a.vagrantProjectDir = "/one/app"
+        var b = detected("default", instance: "app/default", provider: "Vagrant", address: "10.0.0.6")
+        b.vagrantProjectDir = "/two/app"
+        let m = ProfileEditorModel(initial: nil)
+        m.detectedHosts = [a, b]
+        XCTAssertEqual(m.groupedDetected.count, 2)
+        XCTAssertEqual(Set(m.groupedDetected.map(\.id)).count, 2)
+
+        m.applyAllFromGroup([a, b])
+        XCTAssertNil(m.buildProfile().localRuntime)
+        m.applyAllFromGroup([a])
+        XCTAssertEqual(m.buildProfile().localRuntime, LocalRuntimeSource(provider: .vagrant, instance: "/one/app"))
+    }
+
     func testDirtyTracking() {
         let m = ProfileEditorModel(initial: sample())
         XCTAssertFalse(m.isDirty)

@@ -239,7 +239,7 @@ pub fn validate_profile(profile: &crate::services::config::Profile) -> Result<()
         // `colima`/`limactl` argv or an osascript string (services/local_runtime_lifecycle.rs) --
         // this field reaches the same detect_colima/detect_lima calls via
         // refresh_local_runtime_endpoint, so it needs the same charset guarantee.
-        if !is_safe_local_runtime_instance_name(&local_runtime.instance) {
+        if !local_runtime.is_safe() {
             return Err(format!(
                 "invalid local_runtime instance: {}",
                 local_runtime.instance
@@ -358,11 +358,22 @@ pub fn is_safe_k8s_secret_key(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// Project directory handed to Vagrant as `VAGRANT_CWD` (ADR-0012 D12): absolute and free of
+/// Shape of a Vagrant project directory on the delete path (ADR-0012 D12): absolute and free of
 /// control characters. Existence, canonicalization and the `Vagrantfile` check are filesystem
 /// work done by `local_runtime_delete_plan`.
-pub fn is_safe_vagrant_project_dir(dir: &str) -> bool {
+pub fn is_plain_vagrant_project_dir(dir: &str) -> bool {
     dir.starts_with('/') && dir.len() <= 1024 && !dir.chars().any(char::is_control)
+}
+
+/// Project directory accepted from `profiles.yaml`, where it later makes Vagrant evaluate that
+/// directory's `Vagrantfile`: plain, no `..`, and already canonical if it exists (no symlinks).
+pub fn is_safe_vagrant_project_dir(dir: &str) -> bool {
+    let path = std::path::Path::new(dir);
+    is_plain_vagrant_project_dir(dir)
+        && !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && path.canonicalize().map_or(true, |c| c == path)
 }
 
 /// Vagrant machine ids are short lowercase hex strings; anything beyond ASCII alphanumerics is
@@ -376,6 +387,21 @@ pub fn is_safe_vagrant_id(id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::services::config::{AuthMode, BootstrapPolicy, Host, Profile};
+
+    #[test]
+    fn vagrant_project_dir_must_be_canonical_when_it_exists() {
+        let root = std::env::temp_dir().join(format!("cd-vg-canon-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let link = root.join("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
+        assert!(is_safe_vagrant_project_dir(
+            root.join("real").to_str().unwrap()
+        ));
+        assert!(!is_safe_vagrant_project_dir(link.to_str().unwrap()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn is_safe_ssh_identifier_rejects_newlines_and_dashes() {
@@ -627,6 +653,8 @@ mod tests {
         assert!(!is_safe_vagrant_project_dir("proj"));
         assert!(!is_safe_vagrant_project_dir("./proj"));
         assert!(!is_safe_vagrant_project_dir("/a\nb"));
+        assert!(!is_safe_vagrant_project_dir("/home/u/../proj"));
+        assert!(!is_safe_vagrant_project_dir("/nonexistent/.."));
         assert!(!is_safe_vagrant_project_dir(&format!(
             "/{}",
             "a".repeat(1024)
