@@ -141,7 +141,7 @@ final class ClustersSessionTests: XCTestCase {
         XCTAssertNil(s.lastResult); XCTAssertEqual(s.sshPassword, ""); XCTAssertEqual(s.bootstrapPassword, "")
     }
 
-    func testRefreshStatusFailureClearsStatus() async {
+    func testRefreshStatusFailureKeepsLastStatus() async {
         let mock = MockBackend()
         mock.stub("get_profile_status", json: verification)
         let (s, _) = make(mock, profile: profile())
@@ -149,7 +149,7 @@ final class ClustersSessionTests: XCTestCase {
         XCTAssertNotNil(s.status)
         mock.stubError("get_profile_status", message: "x")
         await s.refreshStatus()
-        XCTAssertNil(s.status)
+        XCTAssertNotNil(s.status)
     }
 
     func testMergeKubeconfigCreatesResultAndReportsBackup() async {

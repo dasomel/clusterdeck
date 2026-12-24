@@ -11,6 +11,7 @@ struct ClusterHeader: View {
     @Binding var bootstrapPassword: String
     var onConnect: () -> Void
     var onTest: () -> Void
+    var onDiagnose: () -> Void
     var onEdit: () -> Void
     var onDelete: () -> Void
     /// Replaces the React `connectButtonRef`: request keyboard focus on the Connect button.
@@ -39,6 +40,11 @@ struct ClusterHeader: View {
                     .accessibilityElement(children: .combine)
                 }
                 Spacer(minLength: CD.Space.s3)
+
+                Button(action: onDiagnose) { Label("Diagnose", systemImage: "stethoscope") }
+                    .buttonStyle(.cdSecondaryCompact)
+                    .disabled(busy)
+                    .help("Check every hop and suggest fixes")
 
                 Button(action: onTest) { CDBusyLabel(title: testing ? "Testing…" : "Test connection", systemImage: "terminal", busy: testing) }
                     .buttonStyle(.cdSecondaryCompact)

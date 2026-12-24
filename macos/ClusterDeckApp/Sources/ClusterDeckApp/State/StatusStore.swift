@@ -9,6 +9,8 @@ struct StatusMessage: Sendable, Hashable, Identifiable {
     var title: String
     var details: [String]?
     var time: String
+    var nextActions: [NextAction] = []
+    var profileId: String?
 }
 
 /// Port of src/state/StatusContext.tsx: the single banner shown by the status dock.
@@ -18,8 +20,10 @@ final class StatusStore {
 
     init() {}
 
-    func pushStatus(_ type: StatusMessage.Kind, _ title: String, _ details: [String]? = nil) {
-        statusMessage = StatusMessage(type: type, title: title, details: details, time: Format.formatTimeOnly(Date()))
+    func pushStatus(_ type: StatusMessage.Kind, _ title: String, _ details: [String]? = nil,
+                    nextActions: [NextAction] = [], profileId: String? = nil) {
+        statusMessage = StatusMessage(type: type, title: title, details: details, time: Format.formatTimeOnly(Date()),
+                                      nextActions: nextActions, profileId: profileId)
     }
 
     func pushStatus(_ content: StatusMessageContent) { pushStatus(content.type, content.title, content.details) }

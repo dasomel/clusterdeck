@@ -4,6 +4,8 @@ import SwiftUI
 struct StatusBannerView: View {
     var message: StatusMessage
     var onDismiss: () -> Void
+    var onAction: (NextAction) -> Void = { _ in }
+    var isDisabled: (NextAction) -> Bool = { _ in false }
 
     private var color: Color {
         switch message.type { case .success: CD.success; case .warning: CD.warning; case .error: CD.danger }
@@ -32,6 +34,15 @@ struct StatusBannerView: View {
                     }
                 }
             }
+            if !message.nextActions.isEmpty {
+                HStack(spacing: CD.Space.s2) {
+                    ForEach(message.nextActions, id: \.self) { action in
+                        Button(action.label) { onAction(action) }.buttonStyle(.cdSecondaryCompact)
+                            .disabled(isDisabled(action))
+                            .help(isDisabled(action) ? "Wait for the running operation to finish" : "")
+                    }
+                }
+            }
         }
         .padding(CD.Space.s3)
         .background(soft, in: RoundedRectangle(cornerRadius: CD.Radius.md))
@@ -56,10 +67,21 @@ struct CDInlineBanner: View {
 /// Port of layout/StatusDock.tsx: shows the shared banner from `StatusStore`.
 struct StatusDock: View {
     @Environment(StatusStore.self) private var status
+    @Environment(ProfilesStore.self) private var profiles
+    @Environment(SectionStore.self) private var section
+    @Environment(ClusterSessionsStore.self) private var sessions
+
     var body: some View {
         if let message = status.statusMessage {
-            StatusBannerView(message: message) { status.clearStatus() }
-                .padding(.horizontal, CD.Space.s5).padding(.top, CD.Space.s2)
+            StatusBannerView(message: message, onDismiss: { status.clearStatus() }, onAction: { action in
+                guard let id = message.profileId, let profile = profiles.profiles.first(where: { $0.id == id }) else { return }
+                profiles.select(id)
+                section.setSection(.clusters)
+                Task {
+                    if await sessions.perform(action, on: profile) { section.focusConnectFor = id }
+                }
+            }, isDisabled: { sessions.isBlocked($0, profileId: message.profileId) })
+            .padding(.horizontal, CD.Space.s5).padding(.top, CD.Space.s2)
         }
     }
 }

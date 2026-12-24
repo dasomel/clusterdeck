@@ -3,7 +3,7 @@
 //
 // Passwords (`sshPassword`, `bootstrapPassword`) live only in memory: they are passed as arguments to the
 // core, cleared after every attempt, and never logged or persisted (AGENTS.md).
-import Foundation
+import AppKit
 import Observation
 
 /// Result of the last Connect / Sync in this session, shown inline next to the Connect buttons.
@@ -16,6 +16,8 @@ final class ClusterSession {
     var status: VerificationResult?
     var connecting = false
     var testing = false
+    /// Doctor's kubeconfig fetch: it resets the core's progress log, so no Connect / Test may overlap it.
+    var fetchingKubeconfig = false
     var merging = false
     var sshPassword = ""
     var bootstrapPassword = ""
@@ -23,6 +25,23 @@ final class ClusterSession {
     var connectOutcome: ConnectOutcome?
     /// Active detail tab, kept here so it survives switching clusters.
     var tab = "nodes"
+
+    // MARK: progress (ADR-0017)
+    var progress: [ProgressEvent] = []
+    var activityOpen = false
+    @ObservationIgnored var progressLog = ProgressLog()
+    @ObservationIgnored var progressInterval: Duration = .milliseconds(300)
+
+    // MARK: Connection Doctor
+    var doctorPresented = false
+    var doctorReport: DoctorReport?
+    var doctorError: String?
+    var diagnosing = false
+    @ObservationIgnored var diagnoseGeneration = 0
+    var fixing: DoctorAction?
+    var pendingFix: PendingFix?
+    /// One-shot request to focus the password prompt, consumed by the header.
+    var wantsPasswordFocus = false
 
     // MARK: endpoints / hosts / DNS
     var hostsStatus: HostsFileStatus?
@@ -47,13 +66,17 @@ final class ClusterSession {
 
     private(set) var profile: Profile?
 
-    @ObservationIgnored private var api: ClusterDeckAPI
+    @ObservationIgnored let api: ClusterDeckAPI
     @ObservationIgnored private var banner: StatusStore?
+    /// Seam for tests; opens System Settings.
+    @ObservationIgnored var openSystemURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
     @ObservationIgnored private var profilesStore: ProfilesStore?
     /// Only the latest status request is applied.
     @ObservationIgnored private var statusGeneration = 0
     /// `status` is a baseline against which a later, different persisted status counts as newer.
     @ObservationIgnored private var statusLoaded = false
+    /// The profile was retargeted: the persisted status describes the old target until a new Connect.
+    @ObservationIgnored private var awaitingReconnect = false
 
     init(api: ClusterDeckAPI = .live, banner: StatusStore? = nil, profiles: ProfilesStore? = nil) {
         self.api = api
@@ -63,7 +86,7 @@ final class ClusterSession {
 
     // MARK: derived
 
-    var busy: Bool { connecting || testing }
+    var busy: Bool { connecting || testing || fetchingKubeconfig }
 
     var activity: RailActivity { connecting ? .connecting : testing ? .testing : .idle }
 
@@ -79,11 +102,29 @@ final class ClusterSession {
         (error as? APIError)?.userMessage ?? error.localizedDescription
     }
 
-    private func push(_ type: StatusMessage.Kind, _ title: String, _ details: [String]? = nil) {
-        banner?.pushStatus(type, title, details)
+    private func push(_ type: StatusMessage.Kind, _ title: String, _ details: [String]? = nil,
+                      actions: [NextAction] = []) {
+        banner?.pushStatus(type, title, details, nextActions: actions, profileId: actions.isEmpty ? nil : profile?.id)
     }
 
-    private func push(_ content: StatusMessageContent) { push(content.type, content.title, content.details) }
+    private func push(_ content: StatusMessageContent, actions: [NextAction] = []) {
+        push(content.type, content.title, content.details, actions: actions)
+    }
+
+    /// What a probe or Connect measures against; a result is only valid while this is unchanged.
+    struct Target: Equatable {
+        var hosts: [Host]?
+        var bastion: Bastion?
+        var kubeconfig: KubeconfigSource?
+    }
+
+    var targetSnapshot: Target {
+        Target(hosts: profile?.hosts, bastion: profile?.bastion, kubeconfig: profile?.kubeconfig)
+    }
+
+    private func pushDiscarded(_ name: String) {
+        push(.warning, "\(name): result discarded", ["The profile changed while the operation was running. Run it again."])
+    }
 
     // MARK: profile lifecycle
 
@@ -91,16 +132,30 @@ final class ClusterSession {
     /// swaps in the edited profile, dropping evidence measured against a different connection target.
     func setProfile(_ new: Profile?) {
         let changed = new?.id != profile?.id
-        let retargeted = new?.hosts != profile?.hosts || new?.bastion != profile?.bastion
-            || new?.kubeconfig != profile?.kubeconfig
+        let old = targetSnapshot
         profile = new
         guard changed else {
-            if retargeted {
+            if old != targetSnapshot {
                 lastResult = nil
                 connectOutcome = nil
+                status = nil
+                statusGeneration += 1
+                statusLoaded = false
+                awaitingReconnect = true
+                progress = []
+                doctorReport = nil
+                pendingFix = nil
             }
             return
         }
+        awaitingReconnect = false
+        progress = []
+        activityOpen = false
+        doctorPresented = false
+        doctorReport = nil
+        doctorError = nil
+        pendingFix = nil
+        wantsPasswordFocus = false
         statusLoaded = false
         lastResult = nil
         status = nil
@@ -129,16 +184,14 @@ final class ClusterSession {
     /// Connect evidence, so it supersedes them (scanned endpoints are kept).
     func refreshStatus() async {
         guard let profile else { status = nil; return }
+        guard !awaitingReconnect else { status = nil; return }
         statusGeneration += 1
         let mine = statusGeneration
         let fetched: VerificationResult?
         do {
             fetched = try await api.getProfileStatus(profile.id)
         } catch {
-            guard mine == statusGeneration else { return }
-            status = nil
-            statusLoaded = false
-            return
+            return // transient: keep the last status and baseline
         }
         guard mine == statusGeneration else { return }
         if statusLoaded, let fetched, fetched != status {
@@ -187,8 +240,11 @@ final class ClusterSession {
             bootstrapPassword = ""
             sshPassword = ""
         }
+        let target = targetSnapshot
         do {
-            let result = try await api.connectProfile(profile.id, bootstrap, ssh)
+            let result = try await tracked(profile.id) { try await api.connectProfile(profile.id, bootstrap, ssh) }
+            guard target == targetSnapshot else { pushDiscarded(profile.name); return }
+            awaitingReconnect = false
             resetStatusBaseline()
             lastResult = SessionResult(result)
             await loadHostsStatus()
@@ -197,15 +253,22 @@ final class ClusterSession {
             } catch {
                 caViews = []
             }
+            guard target == targetSnapshot else { pushDiscarded(profile.name); return }
             let message = Messages.connect(result, profile)
-            push(message)
+            let failure = (message.details ?? []) + result.hosts.map(\.detail)
+            push(message, actions: message.type == .success ? []
+                 : NextAction.forFailure(failure, profile: profile, retry: .retryConnect))
             await refreshStatus()
+            guard target == targetSnapshot else { return }
             let allUnreachable = !result.hosts.isEmpty && !result.hosts.contains { $0.reachable }
             connectOutcome = allUnreachable && !result.verification.kubernetes ? .failed
                 : message.type == .success ? .success : .warning
         } catch {
+            guard target == targetSnapshot else { pushDiscarded(profile.name); return }
             connectOutcome = .failed
-            push(.error, "Connect & Sync error", [Self.errorText(error)])
+            let text = Self.errorText(error)
+            push(.error, "Connect & Sync error", [text],
+                 actions: NextAction.forFailure([text], profile: profile, retry: .retryConnect))
         }
     }
 
@@ -217,16 +280,24 @@ final class ClusterSession {
             testing = false
             sshPassword = ""
         }
+        let target = targetSnapshot
         do {
-            let hosts = try await api.probeProfileHosts(profile.id, ssh)
+            let hosts = try await tracked(profile.id) { try await api.probeProfileHosts(profile.id, ssh) }
+            guard target == targetSnapshot else { pushDiscarded(profile.name); return }
+            resetStatusBaseline()
             // Probe-only: keep whatever verification an earlier Connect measured, else nil (rail uses persisted status).
             var next = lastResult ?? SessionResult()
             next.hosts = hosts
             lastResult = next
             connectOutcome = nil // the probe is newer evidence than the last Connect
-            push(Messages.test(hosts, profile))
+            let message = Messages.test(hosts, profile)
+            push(message, actions: message.type == .success ? []
+                 : NextAction.forFailure(hosts.map(\.detail), profile: profile, retry: .retryTest))
         } catch {
-            push(.error, "Test Connection error", [Self.errorText(error)])
+            guard target == targetSnapshot else { pushDiscarded(profile.name); return }
+            let text = Self.errorText(error)
+            push(.error, "Test Connection error", [text],
+                 actions: NextAction.forFailure([text], profile: profile, retry: .retryTest))
         }
     }
 
@@ -285,8 +356,10 @@ final class ClusterSession {
         }
     }
 
-    func syncHosts() async {
-        guard let profile else { return }
+    /// Returns what went wrong (or the warning), for callers whose own UI covers the banner.
+    @discardableResult
+    func syncHosts() async -> String? {
+        guard let profile else { return nil }
         syncingHosts = true
         defer { syncingHosts = false }
         do {
@@ -313,9 +386,11 @@ final class ClusterSession {
             }
             let groups = HostsConflicts.groupBlocking(res.conflicts, currentProfileId: profile.id)
             if HostsConflicts.hasBlocking(groups) { conflictGroups = groups }
+            return res.success ? res.warning : res.message
         } catch {
             await loadDnsStatus()
             push(.error, "Sync Hosts failed", [Self.errorText(error)])
+            return Self.errorText(error)
         }
     }
 
