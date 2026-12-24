@@ -30,6 +30,10 @@ mod test_support {
         loaded: Mutex<bool>,
         cancel_osascript: Mutex<bool>,
         pub selftest_fails: Mutex<bool>,
+        /// Fail this many `launchctl bootstrap` calls before succeeding.
+        pub bootstrap_failures: Mutex<usize>,
+        /// A foreign process holds the responder port.
+        pub squatter: Mutex<bool>,
     }
 
     impl Fake {
@@ -57,6 +61,8 @@ mod test_support {
                 loaded: Mutex::new(false),
                 cancel_osascript: Mutex::new(false),
                 selftest_fails: Mutex::new(false),
+                bootstrap_failures: Mutex::new(0),
+                squatter: Mutex::new(false),
             });
             let responder = Arc::clone(&f);
             tokio::spawn(async move {
@@ -93,6 +99,14 @@ mod test_support {
 
         pub fn total_calls(&self) -> usize {
             self.log.lock().unwrap().len()
+        }
+
+        pub fn set_loaded(&self, value: bool) {
+            *self.loaded.lock().unwrap() = value;
+        }
+
+        pub fn calls(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
         }
 
         pub fn last_script(&self) -> Option<String> {
@@ -173,9 +187,25 @@ mod test_support {
                     ok("501")
                 }
                 "/bin/launchctl" => {
-                    self.log.lock().unwrap().push(format!("launchctl {sub}"));
                     let mut loaded = self.loaded.lock().unwrap();
+                    // bootstrap records which binary launchd would have started.
+                    let binary = (sub == "bootstrap")
+                        .then(|| std::fs::read_to_string(&self.agent_paths.binary).ok())
+                        .flatten()
+                        .unwrap_or_default();
+                    self.log
+                        .lock()
+                        .unwrap()
+                        .push(format!("launchctl {sub} {binary}"));
                     match sub {
+                        "bootstrap" if *self.bootstrap_failures.lock().unwrap() > 0 => {
+                            *self.bootstrap_failures.lock().unwrap() -= 1;
+                            Ok(CommandOutput {
+                                stdout: String::new(),
+                                stderr: "Bootstrap failed: 5".into(),
+                                success: false,
+                            })
+                        }
                         "bootstrap" => {
                             *loaded = true;
                             ok("")
@@ -194,7 +224,13 @@ mod test_support {
                 }
                 "/usr/sbin/lsof" => {
                     self.log.lock().unwrap().push("lsof".into());
-                    ok(&PID.to_string())
+                    if *self.squatter.lock().unwrap() {
+                        ok("999")
+                    } else if *self.loaded.lock().unwrap() {
+                        ok(&PID.to_string())
+                    } else {
+                        ok("")
+                    }
                 }
                 "osascript" => {
                     self.log.lock().unwrap().push("osascript".into());
@@ -309,6 +345,7 @@ use crate::services::resolver_files::render_resolver_file;
 use test_support::*;
 
 mod round4;
+mod startup_recovery;
 
 fn zone_names(f: &Fake) -> Vec<String> {
     f.served().into_iter().map(|(z, _)| z).collect()
@@ -801,15 +838,13 @@ async fn sync_completes_during_startup_grace() {
     )
     .unwrap();
     let env = f.env();
-    let startup = startup_with(&paths, &env);
-    tokio::pin!(startup);
-    while f.count("selftest") == 0 {
-        tokio::select! {
-            biased;
-            result = &mut startup => panic!("startup should wait for the agent: {result:?}"),
-            _ = tokio::task::yield_now() => {}
-        }
+    // Spawned so it keeps being polled while it queues for the process-wide locks.
+    let (paths_clone, f_clone) = (paths.clone(), Arc::clone(&f));
+    let startup = tokio::spawn(async move { startup_with(&paths_clone, &f_clone.env()).await });
+    while f.count("launchctl bootstrap") == 0 {
+        tokio::task::yield_now().await;
     }
+    assert!(!startup.is_finished(), "startup should wait for the agent");
     assert!(resolver_file.exists());
     assert_eq!(f.count("osascript"), 0);
 
@@ -819,7 +854,7 @@ async fn sync_completes_during_startup_grace() {
     let sync = reapply(&paths, &env, None, None, None).await.unwrap();
     assert!(!sync.cancelled);
     let prompts = f.count("osascript");
-    startup.await.unwrap();
+    startup.await.unwrap().unwrap();
     assert!(resolver_file.exists());
     assert_eq!(
         f.count("osascript"),

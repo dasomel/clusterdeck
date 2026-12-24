@@ -276,6 +276,58 @@ async fn ensure_agent(env: &ManagerEnv<'_>, uid: u32, bin_changed: bool) -> Resu
     Ok(())
 }
 
+/// A UDP or TCP listener on the port that is not the agent, seen twice `startup_poll` apart: a
+/// single mismatch can be a KeepAlive respawn between lsof and launchctl.
+async fn port_squatted(env: &ManagerEnv<'_>, uid: u32) -> bool {
+    if !port_mismatch(env, uid).await {
+        return false;
+    }
+    tokio::time::sleep(env.startup_poll).await;
+    port_mismatch(env, uid).await
+}
+
+/// lsof is read BEFORE launchctl to narrow the respawn window. A failed query is "no squatter":
+/// the ownership gate still has the last word.
+async fn port_mismatch(env: &ManagerEnv<'_>, uid: u32) -> bool {
+    let mut listeners = Vec::new();
+    for proto in [agent::Proto::Udp, agent::Proto::TcpListen] {
+        listeners.extend(
+            agent::listener_pids(env.runner, env.port, proto)
+                .await
+                .unwrap_or_default(),
+        );
+    }
+    match agent::agent_pid(env.runner, uid).await {
+        Ok(pid) => listeners.iter().any(|l| Some(*l) != pid),
+        Err(_) => false,
+    }
+}
+
+/// Unprivileged recovery: current binary and plist, agent (re)loaded when it is not running,
+/// either file changed, or `force`. Returns `true`, without reloading, when a foreign process
+/// holds the port (a reload cannot bind). Success is judged by the caller's ownership check.
+async fn recover_agent_locked(env: &ManagerEnv<'_>, force: bool) -> Result<bool, String> {
+    let uid = agent::current_uid(env.runner).await?;
+    // Before the binary install: a `true` return must leave the change for `refresh_binary`
+    // to see, or the loaded agent is never reloaded onto the new binary.
+    if port_squatted(env, uid).await {
+        return Ok(true);
+    }
+    let bin_changed = agent::ensure_binary(env.runner, env.current_exe, &env.paths.binary).await?;
+    ensure_agent(env, uid, bin_changed || force).await?;
+    Ok(false)
+}
+
+pub async fn recover_agent(env: &ManagerEnv<'_>, force: bool) -> Result<bool, String> {
+    let _guard = MANAGER_MUTEX.lock().await;
+    recover_agent_locked(env, force).await
+}
+
+/// True when /etc/resolver holds a ClusterDeck-marked file, i.e. the OS points at the responder.
+pub fn has_marker_files(env: &ManagerEnv<'_>) -> bool {
+    read_resolver_listing(env.resolver_dir).is_ok_and(|l| !remaining_marker_files(&l).is_empty())
+}
+
 /// Hosts content staged for one privileged copy. The temp file is removed on drop.
 struct StagedHosts {
     tmp: PathBuf,
@@ -683,9 +735,10 @@ pub async fn apply(env: &ManagerEnv<'_>, req: ApplyRequest<'_>) -> Result<ApplyR
 /// changes to /etc/resolver and no privileged prompts. Used during Connect to refresh records.
 ///
 /// While any of our resolver files exists the OS points at the responder, so a dead agent, a
-/// responder that does not load the new generation, or a foreign listener is reported as an
-/// error. Nothing is removed here: that needs privilege and is the explicit Sync/apply path's
-/// D-DEAD cleanup.
+/// responder that does not load the new generation, or a foreign listener gets one unprivileged
+/// recovery and is then reported as an error. A rejected generation is reported without recovery.
+/// Nothing is removed here: that needs privilege and
+/// is the explicit Sync/apply path's D-DEAD cleanup.
 pub async fn apply_records_only(env: &ManagerEnv<'_>, desired: &[ZoneEntry]) -> Result<(), String> {
     const UNAVAILABLE: &str = "Local DNS responder unavailable; press Sync to local DNS";
     let _guard = MANAGER_MUTEX.lock().await;
@@ -700,23 +753,88 @@ pub async fn apply_records_only(env: &ManagerEnv<'_>, desired: &[ZoneEntry]) -> 
     let uid = agent::current_uid(env.runner)
         .await
         .map_err(|e| format!("{UNAVAILABLE} ({e})"))?;
-    let running = agent::agent_pid(env.runner, uid)
-        .await
-        .map_err(|e| format!("{UNAVAILABLE} ({e})"))?
-        .is_some();
-    if !running {
-        return Err(format!("{UNAVAILABLE} (agent is not running)"));
+    let Err(cause) = verify_serving(env, uid, generation).await else {
+        return Ok(());
+    };
+    let result = match cause {
+        NotServing::Report(e) => Err(e),
+        NotServing::Recoverable(cause) => match recover_agent_locked(env, true).await {
+            Ok(false) => verify_after_reload(env, uid, generation)
+                .await
+                .map_err(NotServing::into_message),
+            Ok(true) => Err(cause),
+            Err(e) => Err(format!("{cause}; recovery failed: {e}")),
+        },
+    };
+    result.map_err(|e| format!("{UNAVAILABLE} ({e})"))
+}
+
+enum NotServing {
+    /// Agent not running, not owning the port, or silent: a reload can help.
+    Recoverable(String),
+    /// Rejected zones (the responder still serves the previous ones, a reload would drop them)
+    /// or a failed query (says nothing about the responder).
+    Report(String),
+}
+
+impl NotServing {
+    fn into_message(self) -> String {
+        match self {
+            Self::Recoverable(e) | Self::Report(e) => e,
+        }
     }
-    let status = wait_for_status(env, generation)
+}
+
+/// The agent runs, loaded `generation` and owns the port.
+async fn verify_serving(env: &ManagerEnv<'_>, uid: u32, generation: u64) -> Result<(), NotServing> {
+    let pid = agent::agent_pid(env.runner, uid)
         .await
-        .map_err(|e| format!("{UNAVAILABLE} ({e})"))?;
+        .map_err(NotServing::Report)?;
+    if pid.is_none() {
+        return Err(NotServing::Recoverable("agent is not running".to_string()));
+    }
+    let status = match wait_for_status(env, generation).await {
+        Ok(status) => status,
+        Err(timeout) => {
+            // The responder reports a rejection against the generation it still serves, so
+            // only `error` from the running agent identifies it.
+            return Err(match load_status(&env.paths.status) {
+                Ok(StatusFile {
+                    error: Some(e),
+                    pid: reporter,
+                    ..
+                }) if pid == Some(reporter) => NotServing::Report(format!(
+                    "DNS responder rejected generation {generation}: {e}"
+                )),
+                _ => NotServing::Recoverable(timeout),
+            });
+        }
+    };
     match agent::ownership_ok(env.runner, uid, env.port, &status).await {
         Ok(true) => Ok(()),
-        Ok(false) => Err(format!(
-            "{UNAVAILABLE} (port {} is not owned by the ClusterDeck DNS agent)",
+        Ok(false) => Err(NotServing::Recoverable(format!(
+            "port {} is not owned by the ClusterDeck DNS agent",
             env.port
-        )),
-        Err(e) => Err(format!("{UNAVAILABLE} ({e})")),
+        ))),
+        Err(e) => Err(NotServing::Report(e)),
+    }
+}
+
+/// launchctl reports the pid, and the new process takes over status.json and the port, some
+/// time after bootstrap returns: retry within `status_timeout`.
+async fn verify_after_reload(
+    env: &ManagerEnv<'_>,
+    uid: u32,
+    generation: u64,
+) -> Result<(), NotServing> {
+    let deadline = tokio::time::Instant::now() + env.status_timeout;
+    loop {
+        match verify_serving(env, uid, generation).await {
+            Err(NotServing::Recoverable(_)) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(env.status_poll).await;
+            }
+            other => return other,
+        }
     }
 }
 
@@ -823,7 +941,7 @@ pub async fn refresh_binary(env: &ManagerEnv<'_>) -> Result<bool, String> {
     Ok(changed)
 }
 
-async fn startup_ownership_ok(env: &ManagerEnv<'_>) -> bool {
+pub async fn startup_ownership_ok(env: &ManagerEnv<'_>) -> bool {
     let Ok(status) = load_status(&env.paths.status) else {
         return false;
     };
@@ -929,6 +1047,8 @@ mod tests {
         selftest: Result<CommandOutput, String>,
         loaded: bool,
         startup_failures: usize,
+        /// `launchctl print` calls after each bootstrap that do not report the job yet.
+        pid_delay: usize,
         responder_alive: bool,
         responder_pid: u32,
         launchctl_pid: u32,
@@ -977,6 +1097,7 @@ mod tests {
                     selftest: ok("clusterdeck-dns-responder-ok v1"),
                     loaded: false,
                     startup_failures: 0,
+                    pid_delay: 0,
                     responder_alive: true,
                     responder_pid: PID,
                     launchctl_pid: PID,
@@ -1150,6 +1271,7 @@ mod tests {
                     match sub {
                         "bootstrap" => {
                             b.loaded = true;
+                            b.startup_failures = b.pid_delay;
                             ok("")
                         }
                         "bootout" => {
@@ -1178,7 +1300,7 @@ mod tests {
                     self.log.lock().unwrap().push(format!("lsof {proto}"));
                     let b = self.b.lock().unwrap();
                     let pid = if proto == "udp" { b.udp_pid } else { b.tcp_pid };
-                    if pid == 0 {
+                    if pid == 0 || (!b.loaded && pid == b.launchctl_pid) {
                         fail("")
                     } else {
                         ok(&pid.to_string())
@@ -1831,6 +1953,74 @@ mod tests {
         assert_eq!(f.count("osascript"), prompts + 1);
         assert_eq!(res.removed, vec!["lab.example.internal"]);
         assert_eq!(f.count("launchctl bootstrap"), boots);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn records_only_apply_never_reloads_a_responder_that_rejected_the_zones() {
+        for rejected in [true, false] {
+            let f = Fake::new();
+            f.put_marker_file("lab.example.internal", "prof-a");
+            f.set(|b| {
+                b.loaded = true;
+                b.responder_alive = false;
+            });
+            // As the real responder writes it: against the generation it still serves.
+            write_status(
+                &f.paths.status,
+                StatusFile {
+                    generation: 0,
+                    loaded_at: "t".into(),
+                    error: rejected.then(|| "bad zone".to_string()),
+                    pid: PID,
+                    instance: "inst".into(),
+                },
+            )
+            .unwrap();
+
+            let err = apply_records_only(&f.env(), &[]).await.unwrap_err();
+
+            assert_eq!(
+                err.contains("rejected generation 1: bad zone"),
+                rejected,
+                "{err}"
+            );
+            assert_eq!(f.count("launchctl bootstrap"), usize::from(!rejected));
+            assert_eq!(f.count("osascript"), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn records_only_apply_waits_for_the_pid_after_reloading() {
+        let f = started();
+        f.put_marker_file("lab.example.internal", "prof-a");
+        f.set(|b| b.pid_delay = 3);
+
+        apply_records_only(&f.env(), &[]).await.unwrap();
+
+        assert_eq!(f.count("launchctl bootstrap"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_rechecks_a_single_listener_mismatch() {
+        for transient in [true, false] {
+            let f = Fake::new();
+            f.set(|b| {
+                b.loaded = true;
+                b.udp_pid = 999;
+            });
+            let env = f.env();
+            let (squatted, ()) = tokio::join!(recover_agent(&env, false), async {
+                // Keyed on the first read, not on time: waiting for the manager lock would
+                // otherwise let the paused clock restore the pid before recovery looks.
+                while f.count("lsof udp") == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                if transient {
+                    f.set(|b| b.udp_pid = PID);
+                }
+            });
+            assert_eq!(squatted.unwrap(), !transient);
+        }
     }
 
     #[tokio::test(start_paused = true)]

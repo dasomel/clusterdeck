@@ -142,3 +142,21 @@ Decision:
 ## Amendment 2026-11-15: startup ownership grace (D4 amended, #150)
 
 At app startup, when any profile uses local DNS, retry the ownership gate for up to 30 seconds at roughly 500 ms intervals, reloading status each time. This tolerates LaunchAgent login delays and stale session PIDs. Wait outside the manager and command lane locks, then re-check ownership and profiles under the locks before cleanup. Persistent failure still uses the existing removal plan; with no local DNS profiles, cleanup remains immediate.
+
+## Amendment 2026-12-24: unprivileged agent recovery before D-DEAD (D4 amended, #95)
+
+At login, or right after an app update, the agent can be unloaded or still failing on the old binary. The sweep ran before the binary was refreshed, so it prompted for admin rights and removed every resolver file for a fault the app could repair itself.
+
+- **D-RECOVER (startup order).** With a `LocalDns` profile and at least one ClusterDeck-marked resolver file:
+  1. Self-test the candidate binary. A failure aborts and changes nothing (#139).
+  2. Without privilege: install the current binary and plist, and reload the agent if it is not running or either file changed.
+  3. Wait the startup grace for ownership (no locks held).
+  4. If still not owned, reload once more and wait one more grace.
+  5. Only then run the D-DEAD sweep, which re-checks ownership first.
+- **Squatter.** A UDP or TCP listener on the port that is not the agent's pid, seen twice one startup poll apart (a single mismatch can be a `KeepAlive` respawn), skips the reload and the waits, and sweeps at once. The binary copy is left for the post-sweep refresh, which reloads a loaded agent onto it.
+- **Connect (records-only apply).** A dead, silent or unbound agent gets the same single unprivileged recovery, then up to one status timeout to report its pid and take the port, before the error is reported. A running responder that rejected the new zones is reported without a reload, because it still serves the previous ones. It still never prompts or removes files.
+- **No resolver file, or no `LocalDns` profile.** No recovery: there is no mapping to protect, and a reload could revive an agent the user disabled.
+- **Reason:** D4 requires that resolver files never point at a dead responder; removing them is the last resort, not the first.
+- **Cost:** in the failing case the resolver files can point at a dead responder for two graces (about 60 s) instead of one. `lsof` without privilege does not show other users' sockets; such a squatter is caught only when the agent fails to bind, after both graces.
+- **Escape hatch:** set `startup_grace` to zero for immediate cleanup after the reload attempts; Sync still runs the D-DEAD path.
+

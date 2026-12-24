@@ -1049,8 +1049,46 @@ pub async fn status_with(env: &ManagerEnv<'_>) -> LocalDnsStatus {
     out
 }
 
-/// App start (D4): remove our resolver files if nothing uses local DNS or the agent does not own
-/// the port (no prompt unless such files exist), then keep the agent's binary copy current.
+/// Whether startup has an installed mapping to protect: a `LocalDns` profile AND our resolver
+/// files. Without files there is nothing to keep, and reloading would revive a disabled agent.
+fn startup_needs_agent(paths: &ClusterDeckPaths, env: &ManagerEnv<'_>) -> Result<bool, String> {
+    Ok(store::load_profiles(paths)?
+        .iter()
+        .any(|p| p.host_mapping == HostMapping::LocalDns)
+        && manager::has_marker_files(env))
+}
+
+/// ADR-0011 D-RECOVER: bring the agent back without privilege before D-DEAD may run. Waits
+/// without the lane lock so Sync and profile edits are not held up.
+async fn recover_startup_agent(
+    paths: &ClusterDeckPaths,
+    env: &ManagerEnv<'_>,
+) -> Result<(), String> {
+    for retry in [false, true] {
+        {
+            let _lane_guard = lock_lane().await;
+            if !startup_needs_agent(paths, env)?
+                || (retry && manager::startup_ownership_ok(env).await)
+            {
+                return Ok(());
+            }
+            match manager::recover_agent(env, retry).await {
+                // A squatter cannot be waited out: go straight to the sweep.
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(e) => eprintln!("[ClusterDeck] local DNS agent recovery failed: {e}"),
+            }
+        }
+        if manager::wait_for_startup_ownership(env).await {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// App start (D4): keep the agent current and recover it without privilege, then remove our
+/// resolver files if nothing uses local DNS or the agent still does not own the port (no prompt
+/// unless such files exist).
 pub async fn startup_with(paths: &ClusterDeckPaths, env: &ManagerEnv<'_>) -> Result<(), String> {
     let any_local_dns = {
         let _lane_guard = lock_lane().await;
@@ -1058,14 +1096,13 @@ pub async fn startup_with(paths: &ClusterDeckPaths, env: &ManagerEnv<'_>) -> Res
             .iter()
             .any(|p| p.host_mapping == HostMapping::LocalDns);
         if any_local_dns {
-            // Preflight before cleanup, but reload afterwards: reloading first would make the
-            // ownership check race the new responder's status.json PID update.
+            // A candidate that is not a responder aborts before anything is changed.
             agent::prepare_binary(env.runner, env.current_exe, &env.paths.binary).await?;
         }
         any_local_dns
     };
     if any_local_dns {
-        manager::wait_for_startup_ownership(env).await;
+        recover_startup_agent(paths, env).await?;
     }
     let _lane_guard = lock_lane().await;
     // Sync or profile edits may have completed during the grace. Re-read profiles and let
@@ -1078,6 +1115,7 @@ pub async fn startup_with(paths: &ClusterDeckPaths, env: &ManagerEnv<'_>) -> Res
         ..*env
     };
     let sweep = manager::startup_sweep(&sweep_env, any_local_dns).await;
+    // No resolver files means no recovery ran: the binary copy still has to follow the app.
     let refresh = if any_local_dns {
         manager::refresh_binary(env).await.map(|_| ())
     } else {

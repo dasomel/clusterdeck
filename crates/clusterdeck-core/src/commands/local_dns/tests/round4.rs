@@ -173,6 +173,8 @@ async fn r4_item2_connect_reports_dead_responder_without_removing_files() {
     f.run("/bin/launchctl", &["bootout".to_string()])
         .await
         .unwrap();
+    // The unprivileged recovery fails too.
+    *f.bootstrap_failures.lock().unwrap() = usize::MAX;
 
     let mut errors = vec![];
     refresh_local_dns_on_connect(
