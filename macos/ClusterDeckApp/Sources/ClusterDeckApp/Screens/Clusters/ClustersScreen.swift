@@ -46,9 +46,9 @@ struct ClustersScreen: View {
         }
         .background(CD.bg)
         .onChange(of: section.refreshToken(for: .clusters)) { Task { await profiles.reload() } }
-        .onChange(of: section.newClusterToken) {
+        .onChange(of: section.newClusterToken, initial: true) {
             // An open editor or delete confirmation wins over ⌘N.
-            if editor == nil && profileToDelete == nil { editor = ClustersEditorState(profile: nil) }
+            if section.takeNewClusterRequest() && editor == nil && profileToDelete == nil { editor = ClustersEditorState(profile: nil) }
         }
         .sheet(item: $editor) { state in
             ClustersEditorSheet(

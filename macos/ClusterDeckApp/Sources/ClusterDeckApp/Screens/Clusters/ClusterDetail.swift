@@ -26,6 +26,7 @@ struct ClusterDetail: View {
             ClusterHeader(
                 profile: profile, busy: session.busy, connecting: session.connecting, testing: session.testing,
                 needsSshPassword: profile.hosts.contains { $0.auth == .password },
+                connectLocked: session.connectLocked,
                 sshPassword: $session.sshPassword, bootstrapPassword: $session.bootstrapPassword,
                 onConnect: { Task { await session.connect() } },
                 onTest: { Task { await session.testConnection() } },
@@ -63,7 +64,7 @@ struct ClusterDetail: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             // ⌘↩ triggers Connect / Sync while this detail is the visible screen.
-            if isVisible {
+            if isVisible && !section.paletteOpen {
                 Button("Connect / Sync") { if !session.busy { Task { await session.connect() } } }
                     .keyboardShortcut(.return, modifiers: .command)
                     .opacity(0).accessibilityHidden(true).allowsHitTesting(false)

@@ -76,37 +76,44 @@ struct MenuBarLabel: View {
     }
 }
 
-/// Menu-bar popover: per-cluster rows (status dot, name, Open / Connect) plus app-level actions.
+/// Menu-bar cockpit: per-cluster health, live step and quick actions, plus app-level actions.
+/// Service login is never reachable from here (ADR-0014).
 struct MenuBarView: View {
     @Environment(ProfilesStore.self) private var profiles
     @Environment(SectionStore.self) private var section
     @Environment(UpdateStore.self) private var updates
+    @Environment(StatusStore.self) private var status
     @Environment(ClusterSessionsStore.self) private var sessions
     @Environment(\.openWindow) private var openWindow
-
-    /// Brings the main window forward and routes like `MainWindow.openCluster`.
-    private func open(_ id: String, connect: Bool) {
-        profiles.select(id)
-        section.focusConnectFor = connect ? id : nil
-        section.setSection(.clusters)
-        showMainWindow()
-    }
 
     private func showMainWindow() {
         openWindow(id: "main")
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private var commands: ClusterCommands {
+        ClusterCommands(surface: .menuBar, profiles: profiles, sections: section, sessions: sessions, status: status,
+                        showWindow: showMainWindow)
+    }
+
     var body: some View {
+        let failing = sessions.failingDirect(profiles.profiles)
         VStack(alignment: .leading, spacing: CD.Space.s2) {
-            Text("Clusters").font(CD.Typo.ui(CD.Typo.xs, weight: .semibold)).foregroundStyle(CD.textTertiary)
-                .textCase(.uppercase).accessibilityAddTraits(.isHeader)
+            HStack(spacing: CD.Space.s2) {
+                Text("Clusters").font(CD.Typo.ui(CD.Typo.xs, weight: .semibold)).textCase(.uppercase)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text(CockpitStatus.summary(profiles.profiles.map { sessions.health($0) })).font(CD.Typo.ui(CD.Typo.xs))
+            }
+            .foregroundStyle(CD.textTertiary)
+            .padding(.horizontal, CD.Space.s2)
             if profiles.profiles.isEmpty {
-                Text(profiles.loading ? "Loading…" : "No clusters configured").font(CD.Typo.body).foregroundStyle(CD.textSecondary)
+                Text(profiles.loading ? "Loading…" : "No clusters configured")
+                    .font(CD.Typo.body).foregroundStyle(CD.textSecondary).padding(.horizontal, CD.Space.s2)
             } else {
                 ScrollView {
-                    VStack(spacing: CD.Space.s2) {
-                        ForEach(profiles.profiles) { p in row(p) }
+                    VStack(spacing: 2) {
+                        ForEach(profiles.profiles) { CockpitRow(profile: $0, commands: commands) }
                     }
                 }
                 // Sized to its content up to the cap; a bare ScrollView collapses in a self-sizing popover.
@@ -114,37 +121,39 @@ struct MenuBarView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
-            Button("Open ClusterDeck") { showMainWindow() }.buttonStyle(.cdSecondaryCompact)
-            HStack {
-                Button(updates.menuTitle) { Task { await updates.checkInteractively() } }
-                    .buttonStyle(.plain).foregroundStyle(CD.textSecondary).disabled(updates.checking)
-                Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
-                    .buttonStyle(.plain).foregroundStyle(CD.textSecondary).keyboardShortcut("q")
+            HStack(spacing: CD.Space.s2) {
+                Button("Open ClusterDeck") { showMainWindow() }.buttonStyle(.cdSecondaryCompact)
+                Spacer(minLength: 0)
+                if sessions.connectingAll {
+                    CDBusyLabel(title: sessions.cancellingAll ? "Cancelling…" : "Connecting…", systemImage: nil, busy: true)
+                        .font(CD.Typo.caption).foregroundStyle(CD.textSecondary)
+                    Button("Cancel") { sessions.cancelConnectFailing() }
+                        .buttonStyle(.cdSecondaryCompact)
+                        .disabled(sessions.cancellingAll)
+                        .help("Stop after the cluster that is connecting now")
+                } else if !failing.isEmpty {
+                    Button {
+                        Task { await sessions.connectFailing(profiles.profiles) }
+                    } label: {
+                        Text("Connect all failing (\(failing.count))")
+                    }
+                    .buttonStyle(.cdPrimaryCompact)
+                    .help("Key-auth clusters only; clusters that need a password are skipped")
+                }
             }
+            HStack(spacing: CD.Space.s3) {
+                Button(updates.menuTitle) { Task { await updates.checkInteractively() } }
+                    .disabled(updates.checking)
+                Spacer()
+                Button("Settings") { Task { await commands.perform(.goTo(.settings)) } }
+                Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
+            }
+            .buttonStyle(.plain).foregroundStyle(CD.textSecondary)
             .font(CD.Typo.caption)
         }
         .padding(CD.Space.s3)
-        .frame(width: 300)
+        .frame(width: 320)
         .background(CD.bgElevated)
         .task { await sessions.refreshStatuses(profiles.profiles) }
-    }
-
-    private func row(_ p: Profile) -> some View {
-        let health = sessions.health(p)
-        return HStack(spacing: CD.Space.s2) {
-            Circle().fill(health.variant.color).frame(width: 8, height: 8).accessibilityHidden(true)
-            Button { open(p.id, connect: false) } label: {
-                HStack {
-                    Text(p.name).font(CD.Typo.body).foregroundStyle(CD.textPrimary).lineLimit(1)
-                    Spacer(minLength: CD.Space.s2)
-                    Text(Format.count(p.hosts.count, "host")).font(CD.Typo.caption).foregroundStyle(CD.textTertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open cluster \(p.name), \(health.label)")
-            ConnectButton(profile: p, onNeedsWindow: { open(p.id, connect: true) })
-        }
     }
 }
