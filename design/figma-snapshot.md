@@ -9,7 +9,7 @@ work must remain possible when the Figma file is unavailable.
 - Source: [OpenForge Design System](https://www.figma.com/design/Y1JpRSOwctAKSwPjDNbe1g)
 - Snapshot date: 2026-09-22
 - Snapshot status: repository baseline, derived from the token mapping already documented in
-  `DESIGN.md` and the implemented aliases in `src/styles.css`
+  `DESIGN.md` and the aliases then implemented in the React stylesheet (removed by ADR-0016)
 - Direct Figma extraction: unavailable in the current environment
 
 This file is therefore a stable implementation reference, not a claim that every Figma frame
@@ -29,8 +29,9 @@ access. The visual language is a high-contrast technical dashboard:
 
 ## Semantic tokens
 
-The canonical runtime implementation is in [`src/styles.css`](../src/styles.css). The aliases
-below preserve the Figma/OpenForge naming while allowing the application to provide its own
+The canonical runtime implementation is in
+[`Tokens.swift`](../macos/ClusterDeckApp/Sources/ClusterDeckApp/Theme/Tokens.swift) (`CD.*`). The CSS
+custom property names below are the pre-ADR-0016 web aliases, kept to preserve the Figma/OpenForge naming while allowing the application to provide its own
 light/dark values.
 
 | Semantic role | CSS custom property | Fallback |
@@ -54,7 +55,7 @@ light/dark values.
 
 ## Implementation rules
 
-1. Use semantic tokens rather than hardcoded colors in React components.
+1. Use semantic tokens rather than hardcoded colors in SwiftUI views.
 2. Keep technical identifiers, addresses, commands, and status details in the monospace face.
 3. Preserve visible focus states for keyboard and desktop navigation.
 4. Treat status colors as semantic signals; do not use them as decoration.
@@ -67,4 +68,4 @@ When Figma access is available:
 1. Export or inspect the changed variables/components.
 2. Update this snapshot and `design/design-tokens.json` together.
 3. Update `DESIGN.md` and `DESIGN-ko.md` provenance dates.
-4. Run the frontend build and visually inspect the affected screen.
+4. Build the app (`make build`) and visually inspect the affected screen.

@@ -1,4 +1,4 @@
-//! App start/stop hooks shared by every shell (Tauri or SwiftUI).
+//! App start/stop hooks called by the shell through the FFI.
 //!
 //! ADR-0009: SSH API tunnels are children of the app process, so a crash can leave `ssh -N`
 //! behind (reaped on the next start) and a clean exit must stop them.

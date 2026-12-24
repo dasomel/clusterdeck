@@ -1,7 +1,7 @@
 #![allow(clippy::let_unit_value)] // unit-returning commands serialize to JSON `null`
 
 //! Generated from the command surface: name + JSON object in, JSON out. Argument names are the
-//! core function's own (snake_case), the same contract the Tauri IPC used.
+//! core function's own (snake_case), the contract kept from the pre-ADR-0016 IPC.
 
 use clusterdeck_core::commands as core;
 use serde::de::DeserializeOwned;

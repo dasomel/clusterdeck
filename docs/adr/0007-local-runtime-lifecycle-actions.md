@@ -6,6 +6,8 @@
 - Amends: [ADR-0003](0003-colima-lima-local-runtime-provider.md)'s "Out of scope for this MVP" item,
   "Lifecycle actions (start/stop/restart) — ... Needs its own issue."
 
+> Shell details superseded by [ADR-0016](0016-rust-core-swiftui-native-shell.md): the React components, Tauri commands/managed state and `navigator.clipboard` named below no longer exist; the lifecycle decisions still stand.
+
 ## Context
 
 ADR-0003 explicitly deferred lifecycle actions on discovered local runtimes ("mutating and

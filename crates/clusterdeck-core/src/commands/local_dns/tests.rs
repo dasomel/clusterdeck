@@ -1556,7 +1556,7 @@ async fn critic_scan_approval_has_no_records() {
     let paths = f.cd_paths();
     let mut p = profile("cka", HostMapping::LocalDns, &[]);
     store::upsert_profile(&paths, p.clone()).unwrap();
-    // Scan returns data to React only; approve mutates the store and reapplies with no record.
+    // Scan returns data to the UI only; approve mutates the store and reapplies with no record.
     p.approved_dns_zones.push("lab.example.internal".into());
     store::upsert_profile(&paths, p).unwrap();
     let view = reapply(&paths, &f.env(), None, None, None).await.unwrap();

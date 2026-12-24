@@ -19,7 +19,7 @@ Items 3, 4, 7, and 8 (extended lifecycle actions and safe terminal SSH launch, r
 | 4 | Resource and network analysis | Unknown allocations reported; start-time memory estimate; subnet/port warnings require observed ownership |
 | 5 | Kubernetes discovery | Separate configuration detection from reachability/health; no credential extraction by default |
 | 6 | Clusterdeck handoff | Agree and test versioned manifest import with Clusterdeck; credential-free export; no invented deep links |
-| 7 | Native distribution | Tauri app signing/notarization and reproducible macOS builds; then document verified installer/Homebrew path |
+| 7 | Native distribution | SwiftUI app Developer ID signing/notarization and reproducible macOS builds; then document verified installer/Homebrew path |
 | 8 | Provider expansion | Lima, UTM, Multipass, OrbStack and Rancher Desktop after the first four adapters are stable |
 
 Before `v0.1.0`: macOS end-to-end acceptance, reliable identities, lifecycle

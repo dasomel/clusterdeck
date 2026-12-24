@@ -1,12 +1,12 @@
 # 구현 상태
 
-Last verified: 2026-12-11 against the default branch (`993c07a`) after release 0.9.2 (2026-11-25).
+Last updated: 2026-12-24, default branch(`5f26e91`), release 0.10.0(2026-12-22) 기준. 0.10.0 항목은 소스와 대조했고, 이전 항목의 마지막 검증일은 2026-12-11(`993c07a`)입니다.
 
 이 문서는 미래 product direction이 아니라 현재 default branch의 동작을 기록합니다.
 
 ## 구현됨
 
-- Rust가 process/filesystem/network-sensitive operation을 소유하고 SwiftUI shell(`crates/clusterdeck-core`, UniFFI 경계 `crates/clusterdeck-ffi`, ADR-0016)을 사용하는 macOS-first 네이티브 desktop application.
+- Rust가 process/filesystem/network-sensitive operation을 소유하는 SwiftUI shell + pure-Rust core(`crates/clusterdeck-core`, UniFFI 경계 `crates/clusterdeck-ffi`, ADR-0016) 구조의 macOS-first 네이티브 desktop application.
 - 자주 재생성되는 VM/Kubernetes 환경을 위한 Profile 중심 discovery/connection workflow.
 - SSH key/bootstrap/alias, Bastion/ProxyJump, remote kubeconfig retrieval/normalization, Kubernetes connectivity verification 경로.
 - Process execution을 위한 중앙 `CommandRunner` abstraction과 profile/SSH sink의 defensive validation.
@@ -36,6 +36,7 @@ Last verified: 2026-12-11 against the default branch (`993c07a`) after release 0
 - (0.8.3) URL을 열 브라우저와 SSH 세션을 열 터미널을 고르는 Settings 화면(사이드바, `⌘,`), 설치되지 않은 선택은 시스템 기본값으로 대체합니다 ([ADR-0015](adr/0015-browser-and-terminal-settings.md) 참조). Colima/Lima 프로필의 저장된 SSH endpoint와 생성된 SSH config는 VM 재시작 후 현재 포트를 따르며, 정지된 VM에 대한 동작은 즉시 실패합니다.
 - (0.9.0) Colima/Lima runtime, 인벤토리의 개별 machine(Colima, Vagrant), 환경 그룹 전체를 2단계 입력 확인과 lifecycle lock 아래에서 삭제합니다 ([ADR-0012](adr/0012-local-runtime-delete.md) 참조).
 - (0.9.1–0.9.2) Test connection은 SSH 단계만 갱신하고 마지막으로 저장된 Kubeconfig/Verify 상태를 유지합니다. Detect local VMs는 Vagrant host에 변하는 `127.0.0.1:<port>` forward를 채우지 않습니다.
+- (0.10.0) Tauri/React shell을 네이티브 SwiftUI 앱으로 교체했습니다(workflow와 디스크 상의 형식은 동일, [ADR-0016](adr/0016-rust-core-swiftui-native-shell.md)). macOS 14 이상이 필요하며, 릴리스는 `scripts/build-app.sh`로 만든 ad-hoc 서명 `.app`/`.dmg`입니다. cluster별 빠른 동작을 제공하는 menu-bar extra와 새 앱 아이콘을 추가했습니다.
 
 ## 진행 중 (In progress)
 
@@ -77,5 +78,5 @@ Last verified: 2026-12-11 against the default branch (`993c07a`) after release 0
 - `.omc/plans/infradeck-merge.md` (InfraDeck 통합 계획 및 아키텍처 개정 사항)
 - `docs/adr/0011-built-in-local-dns.md` (존별 `/etc/resolver` 항목을 사용하는 내장 Local DNS)
 - `docs/LOCAL-DNS-ko.md` (내장 Local DNS 사용자 가이드 및 문제 해결)
-- `CHANGELOG.md` (0.7.0~0.9.2) 및 tag `v0.7.0`–`v0.9.2`
+- `CHANGELOG.md` (0.7.0~0.10.0) 및 release tag
 - `docs/adr/0012-local-runtime-delete.md`, `docs/adr/0013-update-check.md`, `docs/adr/0014-service-login-credentials.md`, `docs/adr/0015-browser-and-terminal-settings.md`

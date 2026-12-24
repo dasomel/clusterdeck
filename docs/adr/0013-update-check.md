@@ -2,6 +2,8 @@
 
 Status: Accepted — issue #145
 
+> Shell details superseded by [ADR-0016](0016-rust-core-swiftui-native-shell.md): the menu is now SwiftUI (no Tauri standard menus or updater plugin); the check-and-open-release-page decision still stands.
+
 ## Context
 
 Users need to discover newer ClusterDeck releases at launch and from the macOS menu

@@ -28,7 +28,7 @@ pub fn load_document(paths: &ClusterDeckPaths) -> Result<ProfileDocument, String
 static PROFILE_WRITE_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Process-wide mutual exclusion guard for writing to `profiles.yaml`.
-/// Registered as Tauri managed state (`lib.rs`'s `.manage(...)`) to serialize profile saves,
+/// Held by `clusterdeck-ffi`'s `state.rs` as a process-wide static to serialize profile saves,
 /// deletes, inventory profile creations, and CA trust updates across commands.
 #[derive(Debug, Default, Clone)]
 pub struct ProfileWriteGuard;

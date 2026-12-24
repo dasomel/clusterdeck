@@ -3,10 +3,10 @@
 - **Target Issue:** #95 (*test(local-dns): remaining real-Mac verification for ADR-0011*)
 - **Target Architecture:** [ADR-0011: Built-in local DNS](adr/0011-built-in-local-dns.md)
 - **Relevant Implementations:**
-  - Manager & Lifecycle: [`src/services/local_dns/manager.rs`](../src-tauri/src/services/local_dns/manager.rs)
-  - LaunchAgent & Process Gate: [`src/services/local_dns/agent.rs`](../src-tauri/src/services/local_dns/agent.rs)
-  - Resolver File Generator: [`src/services/resolver_files.rs`](../src-tauri/src/services/resolver_files.rs)
-  - Tauri Local DNS Commands: [`src/commands/local_dns.rs`](../src-tauri/src/commands/local_dns.rs)
+  - Manager & Lifecycle: [`crates/clusterdeck-core/src/services/local_dns/manager.rs`](../crates/clusterdeck-core/src/services/local_dns/manager.rs)
+  - LaunchAgent & Process Gate: [`crates/clusterdeck-core/src/services/local_dns/agent.rs`](../crates/clusterdeck-core/src/services/local_dns/agent.rs)
+  - Resolver File Generator: [`crates/clusterdeck-core/src/services/resolver_files.rs`](../crates/clusterdeck-core/src/services/resolver_files.rs)
+  - Local DNS Commands: [`crates/clusterdeck-core/src/commands/local_dns.rs`](../crates/clusterdeck-core/src/commands/local_dns.rs)
 - **Author:** QA Auditor, ClusterDeck
 
 ---
@@ -315,6 +315,6 @@ checks alone does **not** complete the real-Mac lifecycle checklist.
 
 ## 7. QA Audit Conclusion & Sign-off Recommendation
 
-The local DNS codebase in `src-tauri/src/services/local_dns/` and `src-tauri/src/services/resolver_files.rs` provides strict software invariants (PID validation in root scripts, atomic temp files, generation monotonicity, and automatic D-DEAD cleanup routing).
+The local DNS codebase in `crates/clusterdeck-core/src/services/local_dns/` and `crates/clusterdeck-core/src/services/resolver_files.rs` provides strict software invariants (PID validation in root scripts, atomic temp files, generation monotonicity, and automatic D-DEAD cleanup routing).
 
 However, because ADR-0011 addresses macOS kernel/daemon-specific quirks (`mDNSResponder` bypassing `/etc/hosts` and the 30-second lookup freeze), **manual sign-off on a physical Mac using the 7 checklist items above is mandatory before closing Issue #95.**
