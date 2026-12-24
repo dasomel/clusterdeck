@@ -44,7 +44,7 @@ pub fn is_valid_kubeconfig_yaml(content: &str) -> bool {
 
 /// Candidate selection needs more than YAML shape: a placeholder with `user: {}` cannot
 /// authenticate, and normalizing it would hide a usable kubeconfig at a later path.
-fn validate_fetched_kubeconfig(content: &str) -> Result<(), &'static str> {
+pub(crate) fn validate_fetched_kubeconfig(content: &str) -> Result<(), &'static str> {
     if !is_valid_kubeconfig_yaml(content) {
         return Err("not a kubeconfig document");
     }
@@ -538,7 +538,7 @@ async fn fetch_remote_kubeconfig_content(
         .await;
 
         match ssh_output {
-            Ok(out) => {
+            Ok((out, auth_failed)) => {
                 if out.success {
                     match validate_fetched_kubeconfig(&out.stdout) {
                         Ok(()) => return Ok(out.stdout),
@@ -550,7 +550,7 @@ async fn fetch_remote_kubeconfig_content(
                     // another failed login against the same host, and repeating it across
                     // candidates risks tripping OpenSSH's PerSourcePenalties (or fail2ban-style
                     // tooling) and getting the client blocked entirely.
-                    if crate::services::ssh::is_auth_failure_error(&last_ssh_err) {
+                    if auth_failed {
                         break;
                     }
                 }
@@ -2010,7 +2010,6 @@ users:
         ));
         let paths = ClusterDeckPaths::at(temp_dir.clone());
         let profile = password_auth_profile("cka-auth-fail");
-        let secret = "wrong_password";
 
         struct AuthFailingRunner {
             calls: std::sync::Mutex<usize>,
@@ -2037,18 +2036,24 @@ users:
             }
         }
 
-        let runner = AuthFailingRunner {
-            calls: std::sync::Mutex::new(0),
-        };
+        // A one-letter password redacts letters inside "Permission denied"; classification
+        // must not depend on the scrubbed text.
+        for secret in ["wrong_password", "d", "ie"] {
+            let runner = AuthFailingRunner {
+                calls: std::sync::Mutex::new(0),
+            };
 
-        let err = fetch_and_store(&runner, &paths, &profile, Some(secret))
-            .await
-            .unwrap_err();
-        assert!(err.contains("Permission denied"));
-        // There are 6 candidate paths total; a real auth failure must stop after the first one
-        // rather than repeating a failed login 6x in a row (risks OpenSSH PerSourcePenalties or
-        // fail2ban-style client lockout).
-        assert_eq!(*runner.calls.lock().unwrap(), 1);
+            let err = fetch_and_store(&runner, &paths, &profile, Some(secret))
+                .await
+                .unwrap_err();
+            if secret == "wrong_password" {
+                assert!(err.contains("Permission denied"));
+            }
+            // There are 6 candidate paths total; a real auth failure must stop after the first one
+            // rather than repeating a failed login 6x in a row (risks OpenSSH PerSourcePenalties or
+            // fail2ban-style client lockout).
+            assert_eq!(*runner.calls.lock().unwrap(), 1);
+        }
 
         std::fs::remove_dir_all(&temp_dir).ok();
     }

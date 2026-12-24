@@ -205,6 +205,10 @@ async fn run_once(
 /// Same as `run_with_host_key_retry`, bounded overall by `PASSWORD_AUTH_TIMEOUT`. `SystemRunner`
 /// constructs its child processes with `kill_on_drop(true)` (see `services/process.rs`), so
 /// timing out here actually terminates the hung child rather than leaving it running.
+///
+/// The returned output is password-scrubbed. The `bool` is the auth-failure classification taken
+/// BEFORE scrubbing: a short password (e.g. "d") also redacts letters of "Permission denied", so
+/// callers must not classify the scrubbed stderr themselves.
 pub async fn run_with_host_key_retry_timed(
     runner: &dyn CommandRunner,
     bin: &str,
@@ -212,17 +216,34 @@ pub async fn run_with_host_key_retry_timed(
     env: &[(String, String)],
     host: &Host,
     bastion: Option<&Bastion>,
-) -> Result<CommandOutput, String> {
+) -> Result<(CommandOutput, bool), String> {
     let attempt = run_attempts(runner, bin, args, env, host, bastion, PASSWORD_AUTH_TIMEOUT);
     match tokio::time::timeout(PASSWORD_AUTH_TIMEOUT, attempt).await {
         Ok(Err(e)) if e == RUNNER_TIMEOUT_ERROR => {}
-        Ok(result) => return map_hung_output(result, host, bastion),
+        Ok(result) => {
+            return map_hung_output(result, host, bastion).map(|o| {
+                let auth_failed = !o.success && is_auth_failure_error(&o.stderr);
+                (scrub_password(o, env), auth_failed)
+            })
+        }
         Err(_) => {}
     }
     Err(format!(
         "{bin} timed out after {}s (likely waiting on an unexpected prompt or a hung VM)",
         PASSWORD_AUTH_TIMEOUT.as_secs()
     ))
+}
+
+/// A server can echo the password it was given, and this output reaches progress messages and
+/// errors (ADR-0017 D3). A successful stdout is left alone: it is the fetched content.
+fn scrub_password(mut output: CommandOutput, env: &[(String, String)]) -> CommandOutput {
+    for (_, secret) in env.iter().filter(|(k, v)| k == "SSHPASS" && !v.is_empty()) {
+        output.stderr = output.stderr.replace(secret.as_str(), "***");
+        if !output.success {
+            output.stdout = output.stdout.replace(secret.as_str(), "***");
+        }
+    }
+    output
 }
 
 pub fn build_ssh_target_args(
@@ -493,15 +514,12 @@ pub async fn probe_password_auth(
     .await;
 
     match output {
-        Ok(output) => ProbeResult {
+        Ok((output, _)) => ProbeResult {
             host: host.name.clone(),
             reachable: output.success,
+            // The remote command is `true`: success stdout is noise that may echo the password.
             detail: if output.success {
-                if output.stdout.is_empty() {
-                    "SSH password auth succeeded".to_string()
-                } else {
-                    output.stdout
-                }
+                "SSH password auth succeeded".to_string()
             } else if !output.stderr.is_empty() {
                 output.stderr
             } else {
@@ -572,7 +590,8 @@ pub async fn deploy_public_key(
         host,
         bastion,
     )
-    .await?;
+    .await?
+    .0;
 
     if output.success {
         Ok(())
@@ -1449,6 +1468,15 @@ Host key verification failed.
                 success: false,
             })
         }
+
+        async fn run_with_env(
+            &self,
+            bin: &str,
+            args: &[String],
+            _env: &[(String, String)],
+        ) -> Result<CommandOutput, String> {
+            self.run(bin, args).await
+        }
     }
 
     #[tokio::test]
@@ -1463,5 +1491,80 @@ Host key verification failed.
         let down = "ssh: connect to host 192.0.2.10 port 22: Operation timed out";
         let result = probe_key_auth(&StderrRunner(down), &host(), None).await;
         assert_eq!(result.detail, down);
+    }
+
+    #[test]
+    fn scrub_password_table() {
+        // (password, success, stdout, stderr) -> (stdout, stderr)
+        let cases = [
+            (
+                ("s3cret", false, "got s3cret", "bad s3cret"),
+                ("got ***", "bad ***"),
+            ),
+            // Successful stdout is fetched content and is kept as is.
+            (
+                ("s3cret", true, "data s3cret", "warn s3cret"),
+                ("data s3cret", "warn ***"),
+            ),
+            (
+                ("", false, "out", "Permission denied"),
+                ("out", "Permission denied"),
+            ),
+            (("d", false, "", "denied"), ("", "***enie***")),
+        ];
+        for ((secret, success, stdout, stderr), (want_out, want_err)) in cases {
+            let output = CommandOutput {
+                stdout: stdout.to_string(),
+                stderr: stderr.to_string(),
+                success,
+            };
+            let env = [("SSHPASS".to_string(), secret.to_string())];
+            let got = scrub_password(output, &env);
+            assert_eq!(got.stdout, want_out, "secret {secret:?}");
+            assert_eq!(got.stderr, want_err, "secret {secret:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn short_password_is_scrubbed_but_still_classified_as_auth_failure() {
+        let runner = StderrRunner("root@192.0.2.10: Permission denied (password).");
+        for secret in ["d", "ie"] {
+            let env = [("SSHPASS".to_string(), secret.to_string())];
+            let (output, auth_failed) =
+                run_with_host_key_retry_timed(&runner, "sshpass", &[], &env, &host(), None)
+                    .await
+                    .unwrap();
+            assert!(auth_failed, "secret {secret:?}");
+            assert!(!output.stderr.contains(secret), "secret {secret:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_password_auth_success_detail_ignores_stdout() {
+        struct EchoingRunner;
+
+        #[async_trait]
+        impl CommandRunner for EchoingRunner {
+            async fn run(&self, _bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+                Ok(CommandOutput {
+                    stdout: "your password is hunter2".to_string(),
+                    stderr: String::new(),
+                    success: true,
+                })
+            }
+
+            async fn run_with_env(
+                &self,
+                bin: &str,
+                args: &[String],
+                _env: &[(String, String)],
+            ) -> Result<CommandOutput, String> {
+                self.run(bin, args).await
+            }
+        }
+
+        let result = probe_password_auth(&EchoingRunner, &host(), None, "hunter2").await;
+        assert!(result.reachable);
+        assert_eq!(result.detail, "SSH password auth succeeded");
     }
 }

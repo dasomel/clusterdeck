@@ -3,6 +3,7 @@ pub mod ca_trust;
 pub mod clipboard;
 pub mod connection;
 pub mod discovery;
+pub mod doctor;
 pub mod inventory;
 pub mod kube_import;
 pub mod local_dns;

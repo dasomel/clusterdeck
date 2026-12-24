@@ -28,6 +28,17 @@ pub async fn dispatch(command: &str, args: Value) -> Result<Value, String> {
             let out = core::app::get_app_info();
             to_json(&out)
         }
+        "get_connect_progress" => {
+            let profile_id = arg(&args, "profile_id")?;
+            let since = arg(&args, "since")?;
+            let out = core::connection::get_connect_progress(profile_id, since).await?;
+            to_json(&out)
+        }
+        "diagnose_profile" => {
+            let profile_id = arg(&args, "profile_id")?;
+            let out = core::doctor::diagnose_profile(profile_id).await?;
+            to_json(&out)
+        }
         "discover_cluster_cas_cmd" => {
             let profile_id = arg(&args, "profile_id")?;
             let endpoints = arg(&args, "endpoints")?;

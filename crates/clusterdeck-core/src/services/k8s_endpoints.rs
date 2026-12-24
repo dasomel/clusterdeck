@@ -293,7 +293,7 @@ pub(crate) async fn curl_k8s_api_bounded(
 /// first-entry lookup matches what kubectl would use. Fails closed when kubectl's choice cannot
 /// be reproduced: an unresolvable `current-context`, or no `current-context` with anything but
 /// exactly one cluster and one user, would make curl present another cluster's credential.
-fn pin_current_context(value: serde_yaml::Value) -> Result<serde_yaml::Value, String> {
+pub(crate) fn pin_current_context(value: serde_yaml::Value) -> Result<serde_yaml::Value, String> {
     let named = |list: &str, name: &str| {
         value
             .get(list)?

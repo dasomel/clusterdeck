@@ -55,6 +55,17 @@ pub async fn verify_cluster_detailed(
     kubeconfig_path: &Path,
     context: &str,
 ) -> (VerificationResult, Option<String>) {
+    let (result, error, _) = verify_cluster_clients(runner, kubeconfig_path, context).await;
+    (result, error)
+}
+
+/// `verify_cluster_detailed` plus, as the third element, the stderr of a kubectl that ran and
+/// failed while the curl fallback succeeded (the macOS Local Network Privacy signature).
+pub(crate) async fn verify_cluster_clients(
+    runner: &dyn CommandRunner,
+    kubeconfig_path: &Path,
+    context: &str,
+) -> (VerificationResult, Option<String>, Option<String>) {
     let args = vec![
         "--kubeconfig".to_string(),
         kubeconfig_path.to_string_lossy().to_string(),
@@ -73,7 +84,7 @@ pub async fn verify_cluster_detailed(
     match &kubectl_result {
         Ok(output) if output.success => {
             if let Some(res) = parse_nodes_json(&output.stdout, api_endpoint.clone()) {
-                return (res, None);
+                return (res, None, None);
             }
         }
         _ => {}
@@ -86,7 +97,12 @@ pub async fn verify_cluster_detailed(
             .await;
     if let Ok(stdout) = &curl_result {
         if let Some(res) = parse_nodes_json(stdout, api_endpoint.clone()) {
-            return (res, None);
+            // An `Err` means kubectl could not be started at all, which is not a network block.
+            let blocked = kubectl_result
+                .ok()
+                .filter(|o| !o.success)
+                .map(|o| o.stderr.trim().to_string());
+            return (res, None, blocked);
         }
     }
 
@@ -120,6 +136,7 @@ pub async fn verify_cluster_detailed(
             last_verified: None,
         },
         Some(format!("kubectl: {err_msg}; curl: {curl_detail}")),
+        None,
     )
 }
 
