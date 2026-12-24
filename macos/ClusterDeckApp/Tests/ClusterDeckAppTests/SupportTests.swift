@@ -109,7 +109,7 @@ final class SupportTests: XCTestCase {
         XCTAssertEqual(s2[4].state, .fail)
         p.kubeconfig = nil
         XCTAssertEqual(Rail.derive(profile: p, lastResult: nil, status: nil)[4].state, .skipped)
-        XCTAssertEqual(Rail.derive(profile: p, lastResult: nil, status: nil, busy: true)[0].state, .running)
+        XCTAssertEqual(Rail.derive(profile: p, lastResult: nil, status: nil, activity: .testing)[2].state, .running)
     }
 
     func testMessages() {

@@ -12,7 +12,7 @@ struct OverviewScreen: View {
     @Environment(InventoryStore.self) private var inventory
     @Environment(StatusStore.self) private var status
     @Environment(SectionStore.self) private var section
-    @Environment(\.api) private var api
+    @Environment(ClusterSessionsStore.self) private var sessions
     @State private var model = OverviewModel()
 
     /// Reload key: statuses are (re)fetched when the screen becomes visible or the profile set changes.
@@ -24,7 +24,7 @@ struct OverviewScreen: View {
         status.clearStatus()
         async let p: Void = profiles.reload()
         async let i: Void = inventory.refresh()
-        async let s: Void = model.loadStatuses(profiles: profiles.profiles, api: api)
+        async let s: Void = model.loadStatuses(profiles: profiles.profiles, sessions: sessions)
         _ = await (p, i, s)
     }
 
@@ -47,7 +47,8 @@ struct OverviewScreen: View {
                                     onRetry: { Task { await inventory.refresh() } }, onOpen: { onNavigate(.infrastructure) })
                             .frame(minWidth: 260, idealWidth: 320, maxWidth: 360)
                     }
-                    AttentionList(items: model.attention(profiles: profiles.profiles, inventory: inventory.inventory),
+                    AttentionList(items: model.attention(profiles: profiles.profiles, inventory: inventory.inventory,
+                                                         sessions: sessions),
                                   lastCheckedTime: Format.formatTimeOnly(model.lastChecked),
                                   onOpenCluster: onOpenCluster, onOpenInfrastructure: { onNavigate(.infrastructure) })
                 }
@@ -56,7 +57,7 @@ struct OverviewScreen: View {
         }
         .task(id: LoadKey(visible: isVisible, ids: profiles.profiles.map(\.id))) {
             guard isVisible else { return }
-            await model.loadStatuses(profiles: profiles.profiles, api: api)
+            await model.loadStatuses(profiles: profiles.profiles, sessions: sessions)
         }
         .onChange(of: section.refreshToken(for: .overview)) { Task { await refresh() } }
     }
@@ -83,7 +84,7 @@ struct OverviewScreen: View {
                 } else {
                     VStack(spacing: CD.Space.s2) {
                         ForEach(profiles.profiles) { p in
-                            FleetRow(profile: p, status: model.status(for: p.id), onOpen: onOpenCluster, onConnect: onConnectCluster)
+                            FleetRow(profile: p, onOpen: onOpenCluster, onConnect: onConnectCluster)
                         }
                     }
                 }

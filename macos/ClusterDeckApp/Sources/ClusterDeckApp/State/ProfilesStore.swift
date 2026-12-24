@@ -12,6 +12,8 @@ final class ProfilesStore {
     private(set) var trustVersion: [String: Int] = [:]
 
     @ObservationIgnored private let api: ClusterDeckAPI
+    /// Called after the profile set was reloaded or a profile removed.
+    @ObservationIgnored var onProfilesChanged: (@MainActor ([Profile]) -> Void)?
 
     init(api: ClusterDeckAPI = .live) { self.api = api }
 
@@ -35,6 +37,7 @@ final class ProfilesStore {
                 selectedId = p.first?.id
             }
             loadError = nil
+            onProfilesChanged?(p)
         } catch {
             loadError = (error as? APIError)?.message ?? String(describing: error)
         }
@@ -47,6 +50,7 @@ final class ProfilesStore {
         let remaining = profiles.filter { $0.id != profile.id }
         profiles = remaining
         if selectedId == profile.id { selectedId = remaining.first?.id }
+        onProfilesChanged?(remaining)
         return try await api.deleteProfile(profile.id)
     }
 

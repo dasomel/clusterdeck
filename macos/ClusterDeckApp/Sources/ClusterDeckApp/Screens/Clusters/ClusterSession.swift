@@ -6,6 +6,9 @@
 import Foundation
 import Observation
 
+/// Result of the last Connect / Sync in this session, shown inline next to the Connect buttons.
+enum ConnectOutcome: Sendable, Hashable { case success, warning, failed }
+
 @MainActor @Observable
 final class ClusterSession {
     // MARK: session state
@@ -16,6 +19,10 @@ final class ClusterSession {
     var merging = false
     var sshPassword = ""
     var bootstrapPassword = ""
+    var connectStartedAt: Date?
+    var connectOutcome: ConnectOutcome?
+    /// Active detail tab, kept here so it survives switching clusters.
+    var tab = "nodes"
 
     // MARK: endpoints / hosts / DNS
     var hostsStatus: HostsFileStatus?
@@ -43,15 +50,12 @@ final class ClusterSession {
     @ObservationIgnored private var api: ClusterDeckAPI
     @ObservationIgnored private var banner: StatusStore?
     @ObservationIgnored private var profilesStore: ProfilesStore?
+    /// Only the latest status request is applied.
+    @ObservationIgnored private var statusGeneration = 0
+    /// `status` is a baseline against which a later, different persisted status counts as newer.
+    @ObservationIgnored private var statusLoaded = false
 
     init(api: ClusterDeckAPI = .live, banner: StatusStore? = nil, profiles: ProfilesStore? = nil) {
-        self.api = api
-        self.banner = banner
-        self.profilesStore = profiles
-    }
-
-    /// Wires the shared environment objects (the view owns the session before the environment is read).
-    func bind(api: ClusterDeckAPI, banner: StatusStore, profiles: ProfilesStore) {
         self.api = api
         self.banner = banner
         self.profilesStore = profiles
@@ -60,6 +64,14 @@ final class ClusterSession {
     // MARK: derived
 
     var busy: Bool { connecting || testing }
+
+    var activity: RailActivity { connecting ? .connecting : testing ? .testing : .idle }
+
+    /// Drops typed passwords when the detail view goes away; the rest of the session is kept.
+    func clearSecrets() {
+        sshPassword = ""
+        bootstrapPassword = ""
+    }
 
     var needsSshPassword: Bool { profile?.hosts.contains { $0.auth == .password } ?? false }
 
@@ -76,11 +88,20 @@ final class ClusterSession {
     // MARK: profile lifecycle
 
     /// Port of the `[profile?.id]` effects: a different id resets all ephemeral state; the same id only
-    /// swaps in the edited profile.
+    /// swaps in the edited profile, dropping evidence measured against a different connection target.
     func setProfile(_ new: Profile?) {
         let changed = new?.id != profile?.id
+        let retargeted = new?.hosts != profile?.hosts || new?.bastion != profile?.bastion
+            || new?.kubeconfig != profile?.kubeconfig
         profile = new
-        guard changed else { return }
+        guard changed else {
+            if retargeted {
+                lastResult = nil
+                connectOutcome = nil
+            }
+            return
+        }
+        statusLoaded = false
         lastResult = nil
         status = nil
         sshPassword = ""
@@ -92,6 +113,9 @@ final class ClusterSession {
         conflictGroups = nil
         resolveError = nil
         scanWarning = nil
+        connectOutcome = nil
+        connectStartedAt = nil
+        tab = "nodes"
     }
 
     /// Initial loads for the selected profile (status, /etc/hosts state, DNS status).
@@ -101,9 +125,35 @@ final class ClusterSession {
         if profile?.hostMapping == .localDns { await loadDnsStatus() } else { dnsStatus = nil }
     }
 
+    /// A persisted status that changed since it was last read is newer than this session's probe and
+    /// Connect evidence, so it supersedes them (scanned endpoints are kept).
     func refreshStatus() async {
         guard let profile else { status = nil; return }
-        do { status = try await api.getProfileStatus(profile.id) } catch { status = nil }
+        statusGeneration += 1
+        let mine = statusGeneration
+        let fetched: VerificationResult?
+        do {
+            fetched = try await api.getProfileStatus(profile.id)
+        } catch {
+            guard mine == statusGeneration else { return }
+            status = nil
+            statusLoaded = false
+            return
+        }
+        guard mine == statusGeneration else { return }
+        if statusLoaded, let fetched, fetched != status {
+            lastResult?.verification = nil
+            lastResult?.hosts = []
+            connectOutcome = nil
+        }
+        status = fetched
+        statusLoaded = true
+    }
+
+    /// Called when this session records its own evidence: the status persisted alongside it is not "newer".
+    private func resetStatusBaseline() {
+        statusGeneration += 1
+        statusLoaded = false
     }
 
     func loadHostsStatus() async {
@@ -126,16 +176,20 @@ final class ClusterSession {
     func connect() async {
         guard let profile, !busy else { return }
         connecting = true
+        connectStartedAt = Date()
+        connectOutcome = nil
         // Snapshot then clear right away so the secrets never outlive the attempt (also on early exit).
         let bootstrap = bootstrapPassword.isEmpty ? nil : bootstrapPassword
         let ssh = sshPassword.isEmpty ? nil : sshPassword
         defer {
             connecting = false
+            connectStartedAt = nil
             bootstrapPassword = ""
             sshPassword = ""
         }
         do {
             let result = try await api.connectProfile(profile.id, bootstrap, ssh)
+            resetStatusBaseline()
             lastResult = SessionResult(result)
             await loadHostsStatus()
             do {
@@ -143,9 +197,14 @@ final class ClusterSession {
             } catch {
                 caViews = []
             }
-            push(Messages.connect(result, profile))
+            let message = Messages.connect(result, profile)
+            push(message)
             await refreshStatus()
+            let allUnreachable = !result.hosts.isEmpty && !result.hosts.contains { $0.reachable }
+            connectOutcome = allUnreachable && !result.verification.kubernetes ? .failed
+                : message.type == .success ? .success : .warning
         } catch {
+            connectOutcome = .failed
             push(.error, "Connect & Sync error", [Self.errorText(error)])
         }
     }
@@ -164,6 +223,7 @@ final class ClusterSession {
             var next = lastResult ?? SessionResult()
             next.hosts = hosts
             lastResult = next
+            connectOutcome = nil // the probe is newer evidence than the last Connect
             push(Messages.test(hosts, profile))
         } catch {
             push(.error, "Test Connection error", [Self.errorText(error)])
@@ -182,13 +242,13 @@ final class ClusterSession {
             if let path = res.backup?.backupPath { details.append("Safety backup created: \(path)") }
             push(.success, "Added to ~/.kube/config", details)
             if let updated = try await api.getProfileStatus(profile.id) {
+                resetStatusBaseline()
                 if var prev = lastResult {
                     prev.verification = updated
                     lastResult = prev
                 } else {
-                    lastResult = SessionResult(
-                        hosts: profile.hosts.map { HostStageResult(host: $0.name, reachable: false, detail: "") },
-                        verification: updated)
+                    // Hosts were never probed: leave them unknown, not unreachable.
+                    lastResult = SessionResult(verification: updated)
                 }
             }
             await refreshStatus()

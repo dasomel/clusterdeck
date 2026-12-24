@@ -24,34 +24,56 @@ enum MenuBarHealth: Sendable, Hashable {
         }
     }
 
-    /// Same semantics as `Attention.derive`: no hosts or an unverified Kubernetes API is a warning,
-    /// unreachable SSH is a failure, and no persisted status is unknown.
-    static func derive(profile: Profile, status: VerificationResult?) -> MenuBarHealth {
+    /// Same semantics as `Attention.derive` for the persisted status; this session's probe and Connect
+    /// results are newer evidence and win.
+    static func derive(profile: Profile, status: VerificationResult?, lastResult: SessionResult? = nil,
+                       connectFailed: Bool = false) -> MenuBarHealth {
         if profile.hosts.isEmpty { return .warning }
-        guard let status else { return .unknown }
-        if !status.ssh { return .failing }
-        if profile.kubeconfig != nil && !status.kubernetes { return .warning }
+        if connectFailed { return .failing }
+        let probe = lastResult?.hosts ?? []
+        let reachable = probe.filter(\.reachable).count
+        if !probe.isEmpty && reachable == 0 { return .failing }
+        guard let v = lastResult?.verification ?? status else { return reachable < probe.count ? .warning : .unknown }
+        if probe.isEmpty && !v.ssh { return .failing }
+        if reachable < probe.count { return .warning }
+        if profile.kubeconfig != nil && !v.kubernetes { return .warning }
         return .healthy
+    }
+
+    /// Fleet aggregate. An unverified cluster outranks healthy ones so the icon never shows a false all-clear.
+    static func worst(_ all: [MenuBarHealth]) -> MenuBarHealth {
+        for level in [MenuBarHealth.failing, .warning, .unknown] where all.contains(level) { return level }
+        return all.isEmpty ? .unknown : .healthy
+    }
+
+    var symbol: String {
+        switch self {
+        case .unknown: "shippingbox"
+        case .healthy: "shippingbox.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        case .failing: "xmark.octagon.fill"
+        }
+    }
+
+    /// Menu-bar images are templates (monochrome) by default, so the colored states are rendered explicitly.
+    var menuBarImage: NSImage {
+        let base = NSImage(systemSymbolName: symbol, accessibilityDescription: "ClusterDeck: \(label)") ?? NSImage()
+        guard self != .unknown else { return base }
+        let color = NSColor(variant.color)
+        let image = base.withSymbolConfiguration(.init(paletteColors: self == .healthy ? [color] : [.white, color])) ?? base
+        image.isTemplate = false
+        return image
     }
 }
 
-/// State for the menu-bar popover: persisted per-cluster statuses, loaded each time the popover opens.
-@MainActor @Observable
-final class MenuBarModel {
-    private(set) var statuses: [String: VerificationResult] = [:]
+/// Status-item icon: the worst state across all clusters.
+struct MenuBarLabel: View {
+    var profiles: ProfilesStore
+    var sessions: ClusterSessionsStore
 
-    init() {}
-
-    func load(profiles: [Profile], api: ClusterDeckAPI) async {
-        var out: [String: VerificationResult] = [:]
-        await withTaskGroup(of: (String, VerificationResult?).self) { group in
-            for p in profiles { group.addTask { (p.id, (try? await api.getProfileStatus(p.id)) ?? nil) } }
-            for await (id, s) in group { if let s { out[id] = s } }
-        }
-        statuses = out
+    var body: some View {
+        Image(nsImage: sessions.worstHealth(profiles.profiles).menuBarImage)
     }
-
-    func health(_ profile: Profile) -> MenuBarHealth { MenuBarHealth.derive(profile: profile, status: statuses[profile.id]) }
 }
 
 /// Menu-bar popover: per-cluster rows (status dot, name, Open / Connect) plus app-level actions.
@@ -59,9 +81,8 @@ struct MenuBarView: View {
     @Environment(ProfilesStore.self) private var profiles
     @Environment(SectionStore.self) private var section
     @Environment(UpdateStore.self) private var updates
-    @Environment(\.api) private var api
+    @Environment(ClusterSessionsStore.self) private var sessions
     @Environment(\.openWindow) private var openWindow
-    @State private var model = MenuBarModel()
 
     /// Brings the main window forward and routes like `MainWindow.openCluster`.
     private func open(_ id: String, connect: Bool) {
@@ -83,7 +104,14 @@ struct MenuBarView: View {
             if profiles.profiles.isEmpty {
                 Text(profiles.loading ? "Loading…" : "No clusters configured").font(CD.Typo.body).foregroundStyle(CD.textSecondary)
             } else {
-                ForEach(profiles.profiles) { p in row(p) }
+                ScrollView {
+                    VStack(spacing: CD.Space.s2) {
+                        ForEach(profiles.profiles) { p in row(p) }
+                    }
+                }
+                // Sized to its content up to the cap; a bare ScrollView collapses in a self-sizing popover.
+                .frame(maxHeight: 320)
+                .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             Button("Open ClusterDeck") { showMainWindow() }.buttonStyle(.cdSecondaryCompact)
@@ -99,11 +127,11 @@ struct MenuBarView: View {
         .padding(CD.Space.s3)
         .frame(width: 300)
         .background(CD.bgElevated)
-        .task { await model.load(profiles: profiles.profiles, api: api) }
+        .task { await sessions.refreshStatuses(profiles.profiles) }
     }
 
     private func row(_ p: Profile) -> some View {
-        let health = model.health(p)
+        let health = sessions.health(p)
         return HStack(spacing: CD.Space.s2) {
             Circle().fill(health.variant.color).frame(width: 8, height: 8).accessibilityHidden(true)
             Button { open(p.id, connect: false) } label: {
@@ -116,9 +144,7 @@ struct MenuBarView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open cluster \(p.name), \(health.label)")
-            Button("Connect") { open(p.id, connect: true) }
-                .buttonStyle(.cdSecondaryCompact)
-                .accessibilityLabel("Connect \(p.name)")
+            ConnectButton(profile: p, onNeedsWindow: { open(p.id, connect: true) })
         }
     }
 }
