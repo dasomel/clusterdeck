@@ -1085,20 +1085,37 @@ pub async fn refresh_local_runtime_endpoint_detailed(
         return EndpointRefresh::Unchanged;
     };
 
+    if source.provider == LocalRuntimeProvider::Vagrant {
+        return refresh_vagrant_endpoints(runner, profile, &source.instance).await;
+    }
+    let Some(entry) = find_instance(runner, &source).await else {
+        return EndpointRefresh::Unchanged;
+    };
+    apply_instance_endpoint(profile, &source, entry)
+}
+
+/// The Colima/Lima listing entry for `source`, without any guest probe. `None` for Vagrant, an
+/// unlisted instance, or an unavailable CLI.
+pub(crate) async fn find_instance(
+    runner: &dyn CommandRunner,
+    source: &crate::services::config::LocalRuntimeSource,
+) -> Option<DiscoveredLocalHost> {
     let discovered = match source.provider {
         LocalRuntimeProvider::Colima => detect_colima(runner, &HashSet::new(), false).await,
         LocalRuntimeProvider::Lima => detect_lima(runner, false).await,
-        LocalRuntimeProvider::Vagrant => {
-            return refresh_vagrant_endpoints(runner, profile, &source.instance).await
-        }
+        LocalRuntimeProvider::Vagrant => return None,
     };
-
-    let Some(entry) = discovered
+    discovered
         .into_iter()
         .find(|host| host.instance_name == source.instance)
-    else {
-        return EndpointRefresh::Unchanged;
-    };
+}
+
+/// Applies a fresh listing entry to `profile` in memory; nothing is persisted here.
+pub(crate) fn apply_instance_endpoint(
+    profile: &mut crate::services::config::Profile,
+    source: &crate::services::config::LocalRuntimeSource,
+    entry: DiscoveredLocalHost,
+) -> EndpointRefresh {
     if entry.status != "Running" {
         let (name, start_hint) = match source.provider {
             LocalRuntimeProvider::Lima => ("Lima", format!("`limactl start {}`", source.instance)),

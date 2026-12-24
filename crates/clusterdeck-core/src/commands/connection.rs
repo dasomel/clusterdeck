@@ -5,11 +5,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::services::app_settings::{self, AppKind};
-use crate::services::config::{AuthMode, Profile};
+use crate::services::config::{AuthMode, Host, Profile};
 use crate::services::k8s_endpoints::DiscoveredEndpoint;
 use crate::services::kubeconfig::{CurrentContext, KubeconfigSummary};
 use crate::services::paths::ClusterDeckPaths;
 use crate::services::process::{CommandRunner, SystemRunner, TerminalCommand};
+use crate::services::progress::{self, ConnectProgress, State, Step};
 use crate::services::ssh::{self, BootstrapResult};
 use crate::services::ssh_config;
 use crate::services::state;
@@ -59,6 +60,83 @@ pub struct HostsFileStatus {
     pub active_entries: Vec<String>,
     pub pending_entries: Vec<String>,
     pub conflicts: Vec<crate::services::hosts_file::HostnameConflict>,
+}
+
+pub async fn get_connect_progress(
+    profile_id: String,
+    since: u32,
+) -> Result<ConnectProgress, String> {
+    Ok(progress::snapshot(&profile_id, since))
+}
+
+/// Reports the outcome of the endpoint resolution every operation starts with.
+fn emit_resolved<T>(op: &progress::Operation, result: &Result<T, String>) {
+    match result {
+        Ok(_) => op.emit(Step::Resolve, State::Ok, "Endpoints resolved"),
+        Err(e) => op.emit(Step::Resolve, State::Failed, e.clone()),
+    }
+}
+
+fn host_label(host: &Host) -> String {
+    format!("{} ({}:{})", host.name, host.address, host.port)
+}
+
+/// A password host with no password, or behind a bastion (refused by probe_password_auth), is
+/// never contacted, so a failed probe proves nothing about it.
+fn host_was_checked(profile: &Profile, host: &Host, pwd: Option<&str>) -> bool {
+    host.auth == AuthMode::Key || (pwd.is_some() && profile.bastion.is_none())
+}
+
+fn all_hosts_checked(profile: &Profile, pwd: Option<&str>) -> bool {
+    profile
+        .hosts
+        .iter()
+        .all(|h| host_was_checked(profile, h, pwd))
+}
+
+/// Whether the hosts' SSH outcome says anything: something answered, or every host was
+/// contacted (the same "unchecked is not down" rule `probe_profile_hosts` follows).
+fn connect_status_is_conclusive(profile: &Profile, pwd: Option<&str>, any_reachable: bool) -> bool {
+    any_reachable || all_hosts_checked(profile, pwd)
+}
+
+/// Fills in `ssh` and persists Connect's status. An inconclusive SSH outcome keeps the cached
+/// `ssh` (as `compute_ssh_reachability` does), and the status is then saved only if a kubeconfig
+/// was actually verified (`verification.kubeconfig`).
+fn settle_connect_status(
+    paths: &ClusterDeckPaths,
+    profile: &Profile,
+    pwd: Option<&str>,
+    any_reachable: bool,
+    verification: &mut VerificationResult,
+) {
+    let conclusive = connect_status_is_conclusive(profile, pwd, any_reachable);
+    verification.ssh = if conclusive {
+        any_reachable
+    } else {
+        state::get_status(paths, &profile.id)
+            .ok()
+            .flatten()
+            .is_some_and(|c| c.ssh)
+    };
+    if conclusive || verification.kubeconfig {
+        let _ = state::save_status(paths, &profile.id, verification.clone());
+    }
+}
+
+fn emit_probe_result(
+    op: &progress::Operation,
+    host: &Host,
+    checked: bool,
+    reachable: bool,
+    detail: &str,
+) {
+    let state = match (reachable, checked) {
+        (true, _) => State::Ok,
+        (false, false) => State::Warn,
+        (false, true) => State::Failed,
+    };
+    op.emit(Step::Ssh, state, format!("{}: {detail}", host_label(host)));
 }
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -289,9 +367,18 @@ async fn probe_profile_hosts_with_deps(
     pwd: Option<&str>,
 ) -> Result<Vec<HostStageResult>, String> {
     let since = Utc::now();
-    let profile = load_profile_or_mark_down(runner, paths, profile_id).await?;
+    let op = progress::begin(profile_id);
+    op.emit(Step::Resolve, State::Running, "Resolving endpoints…");
+    let loaded = load_profile_or_mark_down(runner, paths, profile_id).await;
+    emit_resolved(&op, &loaded);
+    let profile = loaded?;
 
     let host_futures = profile.hosts.iter().map(|host| async {
+        op.emit(
+            Step::Ssh,
+            State::Running,
+            format!("SSH to {}…", host_label(host)),
+        );
         let probe = ssh::probe_with_retry(
             runner,
             host,
@@ -301,6 +388,13 @@ async fn probe_profile_hosts_with_deps(
             pwd,
         )
         .await;
+        emit_probe_result(
+            &op,
+            host,
+            host_was_checked(&profile, host, pwd),
+            probe.reachable,
+            &probe.detail,
+        );
         HostStageResult {
             host: host.name.clone(),
             reachable: probe.reachable,
@@ -309,13 +403,10 @@ async fn probe_profile_hosts_with_deps(
     });
 
     let results = futures::future::join_all(host_futures).await;
-    // A password host with no password, or behind a bastion (refused by probe_password_auth),
-    // was never contacted, so it proves nothing.
-    let all_checked = profile
-        .hosts
-        .iter()
-        .all(|h| h.auth == AuthMode::Key || (pwd.is_some() && profile.bastion.is_none()));
-    if all_checked && !results.is_empty() && results.iter().all(|r| !r.reachable) {
+    if all_hosts_checked(&profile, pwd)
+        && !results.is_empty()
+        && results.iter().all(|r| !r.reachable)
+    {
         mark_profile_down(paths, profile_id, since)?;
     }
     Ok(results)
@@ -388,10 +479,36 @@ pub async fn fetch_kubeconfig(
 ) -> Result<KubeconfigSummary, String> {
     let paths = ClusterDeckPaths::resolve()?;
     let runner = SystemRunner;
-    let profile = load_profile_fresh(&runner, &paths, &profile_id).await?;
+    let op = progress::begin(&profile_id);
+    op.emit(Step::Resolve, State::Running, "Resolving endpoints…");
+    let loaded = load_profile_fresh(&runner, &paths, &profile_id).await;
+    emit_resolved(&op, &loaded);
+    let profile = loaded?;
 
-    crate::services::kubeconfig::fetch_and_store(&runner, &paths, &profile, password.as_deref())
-        .await
+    op.emit(Step::Kubeconfig, State::Running, "Fetching kubeconfig…");
+    let fetched = crate::services::kubeconfig::fetch_and_store(
+        &runner,
+        &paths,
+        &profile,
+        password.as_deref(),
+    )
+    .await;
+    emit_fetched(&op, &fetched);
+    fetched
+}
+
+fn emit_fetched(op: &progress::Operation, fetched: &Result<KubeconfigSummary, String>) {
+    match fetched {
+        Ok(summary) => match &summary.tunnel_error {
+            Some(e) => op.emit(Step::Kubeconfig, State::Warn, e.clone()),
+            None => op.emit(Step::Kubeconfig, State::Ok, "Kubeconfig fetched"),
+        },
+        Err(e) => op.emit(
+            Step::Kubeconfig,
+            State::Failed,
+            format!("kubeconfig fetch failed: {e}"),
+        ),
+    }
 }
 
 fn resolve_verify_context(profile: &Profile, kubeconfig_path: &Path) -> String {
@@ -424,6 +541,7 @@ async fn compute_ssh_reachability(
     runner: &dyn CommandRunner,
     profile: &Profile,
     cached_ssh: bool,
+    op: &progress::Operation,
 ) -> bool {
     let key_hosts: Vec<_> = profile
         .hosts
@@ -436,6 +554,11 @@ async fn compute_ssh_reachability(
     }
 
     for host in key_hosts {
+        op.emit(
+            Step::Ssh,
+            State::Running,
+            format!("SSH to {}…", host_label(host)),
+        );
         let probe = ssh::probe_with_retry(
             runner,
             host,
@@ -445,6 +568,7 @@ async fn compute_ssh_reachability(
             None,
         )
         .await;
+        emit_probe_result(op, host, true, probe.reachable, &probe.detail);
         if probe.reachable {
             return true;
         }
@@ -634,10 +758,21 @@ async fn load_profile_for_verify(
 pub async fn verify_profile(profile_id: String) -> Result<VerificationResult, String> {
     let paths = ClusterDeckPaths::resolve()?;
     let runner = SystemRunner;
-    let profile = match load_profile_for_verify(&runner, &paths, &profile_id).await? {
-        Ok(profile) => profile,
-        Err(down) => return Ok(down),
+    let op = progress::begin(&profile_id);
+    op.emit(Step::Resolve, State::Running, "Resolving endpoints…");
+    let profile = match load_profile_for_verify(&runner, &paths, &profile_id).await {
+        Ok(Ok(profile)) => profile,
+        Ok(Err(down)) => {
+            op.emit(Step::Resolve, State::Failed, "VM is not running");
+            return Ok(down);
+        }
+        Err(e) => {
+            op.emit(Step::Resolve, State::Failed, e.clone());
+            return Err(e);
+        }
     };
+    op.emit(Step::Resolve, State::Ok, "Endpoints resolved");
+    op.emit(Step::Verify, State::Running, "Verifying cluster access…");
 
     let kubeconfig_path = paths.kubeconfig_file(&profile_id);
 
@@ -667,24 +802,20 @@ pub async fn verify_profile(profile_id: String) -> Result<VerificationResult, St
                     eprintln!("profile '{profile_id}': {e}");
                 }
             }
-            Err(e) => eprintln!("profile '{profile_id}': {e}"),
+            Err(e) => {
+                op.emit(Step::Verify, State::Warn, e.clone());
+                eprintln!("profile '{profile_id}': {e}");
+            }
         }
     }
 
     let target_context = resolve_verify_context(&profile, &kubeconfig_path);
-    let mut result = if kubeconfig_path.exists() {
-        verify::verify_cluster(&runner, &kubeconfig_path, &target_context).await
+    let (mut result, verify_err) = if kubeconfig_path.exists() {
+        verify::verify_cluster_detailed(&runner, &kubeconfig_path, &target_context).await
     } else {
-        VerificationResult {
-            ssh: false,
-            kubeconfig: false,
-            kubernetes: false,
-            node_count: None,
-            kubernetes_version: None,
-            api_endpoint: None,
-            last_verified: None,
-        }
+        (down_status(), Some("no kubeconfig to verify".to_string()))
     };
+    emit_verified(&op, &result, verify_err.as_deref());
 
     result.kubeconfig = kubeconfig_path.exists();
 
@@ -693,10 +824,26 @@ pub async fn verify_profile(profile_id: String) -> Result<VerificationResult, St
         .flatten()
         .map(|c| c.ssh)
         .unwrap_or(false);
-    result.ssh = compute_ssh_reachability(&runner, &profile, cached_ssh).await;
+    result.ssh = compute_ssh_reachability(&runner, &profile, cached_ssh, &op).await;
 
     state::save_status(&paths, &profile_id, result.clone())?;
     Ok(result)
+}
+
+fn emit_verified(op: &progress::Operation, result: &VerificationResult, error: Option<&str>) {
+    if result.kubernetes {
+        let message = match result.node_count {
+            Some(n) => format!("Kubernetes API reachable ({n} nodes)"),
+            None => "Kubernetes API reachable".to_string(),
+        };
+        op.emit(Step::Verify, State::Ok, message);
+    } else {
+        op.emit(
+            Step::Verify,
+            State::Failed,
+            error.unwrap_or("kubernetes verification failed"),
+        );
+    }
 }
 
 pub async fn get_profile_status(profile_id: String) -> Result<Option<VerificationResult>, String> {
@@ -711,10 +858,19 @@ pub async fn connect_profile(
 ) -> Result<ConnectionResult, String> {
     let paths = ClusterDeckPaths::resolve()?;
     let runner = SystemRunner;
-    let profile = load_profile_or_mark_down(&runner, &paths, &profile_id).await?;
+    let op = progress::begin(&profile_id);
+    op.emit(Step::Resolve, State::Running, "Resolving endpoints…");
+    let loaded = load_profile_or_mark_down(&runner, &paths, &profile_id).await;
+    emit_resolved(&op, &loaded);
+    let profile = loaded?;
     let pwd = password.as_deref();
 
     let host_futures = profile.hosts.iter().map(|host| async {
+        op.emit(
+            Step::Ssh,
+            State::Running,
+            format!("SSH to {}…", host_label(host)),
+        );
         let mut probe = ssh::probe_with_retry(
             &runner,
             host,
@@ -730,6 +886,11 @@ pub async fn connect_profile(
         // password auth (it already has a working, ongoing auth method).
         if !probe.reachable && profile.bootstrap.enabled && host.auth == AuthMode::Key {
             if let Some(bpwd) = bootstrap_password.as_ref() {
+                op.emit(
+                    Step::Ssh,
+                    State::Running,
+                    format!("Bootstrapping SSH key on {}…", host_label(host)),
+                );
                 let boot_res = ssh::bootstrap_host(
                     &runner,
                     host,
@@ -749,6 +910,13 @@ pub async fn connect_profile(
             }
         }
 
+        emit_probe_result(
+            &op,
+            host,
+            host_was_checked(&profile, host, pwd),
+            probe.reachable,
+            &probe.detail,
+        );
         HostStageResult {
             host: host.name.clone(),
             reachable: probe.reachable,
@@ -783,11 +951,30 @@ pub async fn connect_profile(
         }
     }
 
+    // Only alias errors have been collected so far.
+    for e in &errors {
+        op.emit(Step::Ssh, State::Warn, e.clone());
+    }
+
     let any_host_reachable = host_stage_results.iter().any(|h| h.reachable);
     let mut kubeconfig_summary = None;
+    if profile.kubeconfig.is_some() {
+        if any_host_reachable {
+            op.emit(Step::Kubeconfig, State::Running, "Fetching kubeconfig…");
+        } else {
+            op.emit(
+                Step::Kubeconfig,
+                State::Warn,
+                "Kubeconfig fetch skipped: no host is reachable",
+            );
+        }
+    }
 
     if profile.kubeconfig.is_some() && any_host_reachable {
-        match crate::services::kubeconfig::fetch_and_store(&runner, &paths, &profile, pwd).await {
+        let fetched =
+            crate::services::kubeconfig::fetch_and_store(&runner, &paths, &profile, pwd).await;
+        emit_fetched(&op, &fetched);
+        match fetched {
             Ok(mut summary) => {
                 if let Some(e) = summary.tunnel_error.take() {
                     errors.push(e);
@@ -807,6 +994,9 @@ pub async fn connect_profile(
         has_kubeconfig_to_verify(&profile, kubeconfig_summary.is_some(), &kubeconfig_path);
     let target_context = resolve_verify_context(&profile, &kubeconfig_path);
 
+    if kubeconfig_exists {
+        op.emit(Step::Verify, State::Running, "Verifying cluster access…");
+    }
     let (mut verification, verify_err) = if kubeconfig_exists {
         verify::verify_cluster_detailed(&runner, &kubeconfig_path, &target_context).await
     } else {
@@ -824,11 +1014,13 @@ pub async fn connect_profile(
         )
     };
 
+    if kubeconfig_exists {
+        emit_verified(&op, &verification, verify_err.as_deref());
+    }
     if let Some(err) = verify_err {
         errors.push(format!("kubernetes verification failed: {err}"));
     }
 
-    verification.ssh = any_host_reachable;
     verification.kubeconfig = kubeconfig_exists;
 
     // Discover endpoints (Ingress, APISIX, Istio, Gateway API, Services)
@@ -850,6 +1042,11 @@ pub async fn connect_profile(
                 discovery_res = Ok(discovered);
             }
             Err(e) => {
+                op.emit(
+                    Step::Verify,
+                    State::Warn,
+                    format!("endpoint discovery warning: {e}"),
+                );
                 errors.push(format!("endpoint discovery warning: {e}"));
                 discovery_res = Err(e);
             }
@@ -867,6 +1064,12 @@ pub async fn connect_profile(
         .ok()
         .and_then(|ps| ps.into_iter().find(|p| p.id == profile_id))
         .unwrap_or_else(|| profile.clone());
+
+    let maps_names = current_profile.host_mapping != crate::services::config::HostMapping::Off;
+    if maps_names {
+        op.emit(Step::Dns, State::Running, "Updating local name resolution…");
+    }
+    let errors_before_dns = errors.len();
 
     if let Err(e) = write_connect_hosts_block(
         &runner,
@@ -901,6 +1104,16 @@ pub async fn connect_profile(
         }
     }
 
+    if maps_names {
+        let dns_errors = &errors[errors_before_dns..];
+        if dns_errors.is_empty() {
+            op.emit(Step::Dns, State::Ok, "Name resolution updated");
+        }
+        for e in dns_errors {
+            op.emit(Step::Dns, State::Warn, e.clone());
+        }
+    }
+
     // If this profile was previously merged into ~/.kube/config, auto-sync fresh credentials
     if verification.kubernetes && kubeconfig_exists {
         if let Some(e) =
@@ -910,7 +1123,7 @@ pub async fn connect_profile(
         }
     }
 
-    let _ = state::save_status(&paths, &profile_id, verification.clone());
+    settle_connect_status(&paths, &profile, pwd, any_host_reachable, &mut verification);
 
     Ok(ConnectionResult {
         hosts: host_stage_results,
@@ -1847,8 +2060,13 @@ mod tests {
         let runner = NeverCalledRunner;
         let profile = profile_with_hosts(vec![password_host("m1")]);
 
-        assert!(compute_ssh_reachability(&runner, &profile, true).await);
-        assert!(!compute_ssh_reachability(&runner, &profile, false).await);
+        assert!(
+            compute_ssh_reachability(&runner, &profile, true, &progress::begin("reach-test")).await
+        );
+        assert!(
+            !compute_ssh_reachability(&runner, &profile, false, &progress::begin("reach-test"))
+                .await
+        );
     }
 
     #[tokio::test]
@@ -1860,7 +2078,9 @@ mod tests {
 
         // Starts from a false cached value to prove the `true` result comes from actually
         // probing the key host, not from the cached fallback.
-        let reachable = compute_ssh_reachability(&runner, &profile, false).await;
+        let reachable =
+            compute_ssh_reachability(&runner, &profile, false, &progress::begin("reach-test"))
+                .await;
         assert!(reachable);
         assert_eq!(runner.calls.load(Ordering::SeqCst), 1);
     }
@@ -3052,5 +3272,145 @@ mod tests {
         state::save_status(&paths, "colima-default", at(-1)).unwrap();
         mark_profile_down(&paths, "colima-default", since).unwrap();
         assert_down(&paths, "colima-default");
+    }
+
+    fn password_host_behind_bastion() -> Profile {
+        let mut profile: Profile = serde_yaml::from_str(
+            "id: unchecked\nname: u\nhosts:\n- name: h\n  address: 192.0.2.5\n  user: u\n  \
+             identity_file: null\n  auth: password\nbastion:\n  name: b\n  address: 198.51.100.1\n  \
+             port: 22\n  user: u\n  identity_file: null\nbootstrap:\n  enabled: false\n  \
+             retries: 1\n  retry_delay_secs: 1\nkubeconfig: null\n",
+        )
+        .unwrap();
+        profile.hosts[0].auth = AuthMode::Password;
+        profile
+    }
+
+    #[test]
+    fn connect_does_not_persist_down_for_a_host_it_never_contacted() {
+        let mut profile = password_host_behind_bastion();
+        // Behind a bastion a password probe is refused, with or without a password.
+        assert!(!connect_status_is_conclusive(&profile, Some("x"), false));
+        assert!(!connect_status_is_conclusive(&profile, None, false));
+        assert!(connect_status_is_conclusive(&profile, None, true));
+        profile.bastion = None;
+        assert!(connect_status_is_conclusive(&profile, Some("x"), false));
+        assert!(!connect_status_is_conclusive(&profile, None, false));
+        profile.hosts[0].auth = AuthMode::Key;
+        assert!(connect_status_is_conclusive(&profile, None, false));
+    }
+
+    #[tokio::test]
+    async fn probe_emits_resolve_and_ssh_progress_then_goes_inactive() {
+        let dir = std::env::temp_dir().join(format!("cd-progress-probe-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let paths = ClusterDeckPaths::at(dir.clone());
+        let mut profile = password_host_behind_bastion();
+        profile.id = "progress-probe".into();
+        profile.bastion = None;
+        profile.hosts[0].auth = AuthMode::Key;
+        store::upsert_profile(&paths, profile).unwrap();
+        let runner = AlwaysSucceedsRunner {
+            calls: AtomicUsize::new(0),
+        };
+
+        probe_profile_hosts_with_deps(&runner, &paths, "progress-probe", Some("hunter2"))
+            .await
+            .unwrap();
+
+        let log = get_connect_progress("progress-probe".into(), 0)
+            .await
+            .unwrap();
+        assert!(!log.active);
+        let steps: Vec<_> = log.events.iter().map(|e| (e.step, e.state)).collect();
+        assert_eq!(
+            steps,
+            [
+                (Step::Resolve, State::Running),
+                (Step::Resolve, State::Ok),
+                (Step::Ssh, State::Running),
+                (Step::Ssh, State::Ok),
+            ]
+        );
+        assert!(log.events[2].message.contains("h (192.0.2.5:22)"));
+        assert!(log.events.iter().all(|e| !e.message.contains("hunter2")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn progress_never_carries_the_password_even_if_stderr_echoes_it() {
+        struct Echo;
+        #[async_trait]
+        impl CommandRunner for Echo {
+            async fn run(&self, _bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+                Err("password probe must pass an env".to_string())
+            }
+            async fn run_with_env(
+                &self,
+                _bin: &str,
+                args: &[String],
+                env: &[(String, String)],
+            ) -> Result<CommandOutput, String> {
+                Ok(CommandOutput {
+                    stdout: String::new(),
+                    stderr: format!("denied: {args:?} {env:?}"),
+                    success: false,
+                })
+            }
+        }
+        let paths = temp_paths("progress-echo");
+        let mut profile = profile_with_hosts(vec![password_host("a")]);
+        profile.id = "progress-echo".into();
+        store::upsert_profile(&paths, profile).unwrap();
+
+        let results =
+            probe_profile_hosts_with_deps(&Echo, &paths, "progress-echo", Some("hunter2"))
+                .await
+                .unwrap();
+
+        let log = get_connect_progress("progress-echo".into(), 0)
+            .await
+            .unwrap();
+        assert!(log.events.iter().any(|e| e.message.contains("denied")));
+        assert!(log.events.iter().all(|e| !e.message.contains("hunter2")));
+        assert!(!results[0].detail.contains("hunter2"));
+    }
+
+    #[test]
+    fn connect_saves_a_real_verification_when_no_host_could_be_checked() {
+        let paths = temp_paths("settle");
+        let profile = password_host_behind_bastion();
+        let verified = |kubeconfig, kubernetes| VerificationResult {
+            kubeconfig,
+            kubernetes,
+            ssh: false,
+            ..green_status()
+        };
+        let saved = || state::get_status(&paths, "unchecked").unwrap().unwrap();
+
+        // Nothing verified and nothing checked: the stored status stays.
+        state::save_status(&paths, "unchecked", green_status()).unwrap();
+        let mut result = verified(false, false);
+        settle_connect_status(&paths, &profile, None, false, &mut result);
+        assert!(saved().kubernetes && saved().kubeconfig);
+
+        // A failed API verification is saved; `ssh` keeps the cached value.
+        let mut result = verified(true, false);
+        settle_connect_status(&paths, &profile, None, false, &mut result);
+        assert!(result.ssh && saved().ssh);
+        assert!(!saved().kubernetes);
+
+        state::delete_status(&paths, "unchecked").unwrap();
+        let mut result = verified(true, true);
+        settle_connect_status(&paths, &profile, None, false, &mut result);
+        assert!(!saved().ssh && saved().kubernetes);
+
+        // Every host checked and none reachable is a real "down".
+        let mut checked = profile.clone();
+        checked.hosts[0].auth = AuthMode::Key;
+        state::save_status(&paths, "unchecked", green_status()).unwrap();
+        let mut result = verified(false, false);
+        settle_connect_status(&paths, &checked, None, false, &mut result);
+        assert!(!saved().ssh);
     }
 }

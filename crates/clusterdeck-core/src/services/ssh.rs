@@ -216,13 +216,27 @@ pub async fn run_with_host_key_retry_timed(
     let attempt = run_attempts(runner, bin, args, env, host, bastion, PASSWORD_AUTH_TIMEOUT);
     match tokio::time::timeout(PASSWORD_AUTH_TIMEOUT, attempt).await {
         Ok(Err(e)) if e == RUNNER_TIMEOUT_ERROR => {}
-        Ok(result) => return map_hung_output(result, host, bastion),
+        Ok(result) => {
+            return map_hung_output(result, host, bastion).map(|o| scrub_password(o, env))
+        }
         Err(_) => {}
     }
     Err(format!(
         "{bin} timed out after {}s (likely waiting on an unexpected prompt or a hung VM)",
         PASSWORD_AUTH_TIMEOUT.as_secs()
     ))
+}
+
+/// A server can echo the password it was given, and this output reaches progress messages and
+/// errors (ADR-0017 D3). A successful stdout is left alone: it is the fetched content.
+fn scrub_password(mut output: CommandOutput, env: &[(String, String)]) -> CommandOutput {
+    for (_, secret) in env.iter().filter(|(k, v)| k == "SSHPASS" && !v.is_empty()) {
+        output.stderr = output.stderr.replace(secret.as_str(), "***");
+        if !output.success {
+            output.stdout = output.stdout.replace(secret.as_str(), "***");
+        }
+    }
+    output
 }
 
 pub fn build_ssh_target_args(

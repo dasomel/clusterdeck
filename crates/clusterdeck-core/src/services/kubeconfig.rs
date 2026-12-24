@@ -44,7 +44,7 @@ pub fn is_valid_kubeconfig_yaml(content: &str) -> bool {
 
 /// Candidate selection needs more than YAML shape: a placeholder with `user: {}` cannot
 /// authenticate, and normalizing it would hide a usable kubeconfig at a later path.
-fn validate_fetched_kubeconfig(content: &str) -> Result<(), &'static str> {
+pub(crate) fn validate_fetched_kubeconfig(content: &str) -> Result<(), &'static str> {
     if !is_valid_kubeconfig_yaml(content) {
         return Err("not a kubeconfig document");
     }

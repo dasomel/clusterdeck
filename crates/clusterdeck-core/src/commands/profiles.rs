@@ -161,6 +161,7 @@ pub(crate) async fn delete_profile_internal(
     let _ = crate::services::state::delete_status(paths, &profile_id);
 
     let was_local_dns = delete_stored_profile(paths, &profile_id)?;
+    crate::services::progress::forget(&profile_id);
     crate::commands::local_dns::remove_cached_endpoints(
         &paths.endpoints_cache_file(),
         &profile_id,
