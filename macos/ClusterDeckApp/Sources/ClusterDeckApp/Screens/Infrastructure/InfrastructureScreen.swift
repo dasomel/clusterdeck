@@ -22,6 +22,7 @@ private struct InfrastructureContent: View {
     var isVisible: Bool
     var onClusterReady: (String) -> Void
     var inventory: InventoryStore
+    @Environment(SectionStore.self) private var section
     // `State(initialValue:)` keeps the first model; later inits (parent re-renders) are ignored.
     @State private var model: InfrastructureModel
     @FocusState private var filterFocused: Bool
@@ -48,6 +49,7 @@ private struct InfrastructureContent: View {
         }
         .background(CD.bg)
         .task(id: isVisible) { if isVisible { await model.didBecomeVisible() } }
+        .onChange(of: section.refreshToken(for: .infrastructure)) { Task { await model.didBecomeVisible() } }
         .onKeyPress("/") {
             guard isVisible, !filterFocused else { return .ignored }
             filterFocused = true
@@ -130,7 +132,6 @@ private struct InfrastructureContent: View {
                 if inventory.loading { CDSpinner(size: 12) } else { Image(systemName: "arrow.clockwise") }
             }
             .buttonStyle(CDIconButtonStyle(size: 30)).disabled(inventory.loading)
-            .keyboardShortcut("r", modifiers: .command)
             .help("Refresh inventory (⌘R)").accessibilityLabel("Refresh inventory")
         }
     }

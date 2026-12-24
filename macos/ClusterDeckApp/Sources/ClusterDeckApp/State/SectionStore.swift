@@ -46,8 +46,10 @@ final class SectionStore {
 
     private(set) var section: AppSection
     private(set) var visited: Set<AppSection>
-    /// Bumped by ⌘R; the visible screen observes it to refresh itself.
-    private(set) var refreshToken = 0
+    /// Per-section counters bumped by ⌘R; each screen observes only its own, so hidden screens stay idle.
+    private var refreshTokens: [AppSection: Int] = [:]
+    /// Bumped by ⌘N; observed by ClustersScreen.
+    private(set) var newClusterToken = 0
     /// One-shot request consumed by ClustersScreen: focus the Connect button of this profile.
     var focusConnectFor: String?
 
@@ -66,5 +68,12 @@ final class SectionStore {
         defaults.set(next.rawValue, forKey: Self.storageKey)
     }
 
-    func requestRefresh() { refreshToken += 1 }
+    func refreshToken(for s: AppSection) -> Int { refreshTokens[s, default: 0] }
+
+    func requestRefresh() { refreshTokens[section, default: 0] += 1 }
+
+    func requestNewCluster() {
+        guard section == .clusters else { return }
+        newClusterToken += 1
+    }
 }

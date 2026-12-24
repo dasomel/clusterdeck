@@ -58,6 +58,7 @@ struct SettingsScreen: View {
 
     @Environment(StatusStore.self) private var status
     @Environment(\.api) private var api
+    @Environment(SectionStore.self) private var section
     @State private var model: SettingsModel?
 
     var body: some View {
@@ -96,6 +97,7 @@ struct SettingsScreen: View {
         .onChange(of: isVisible) {
             if isVisible { Task { await model?.load() } }
         }
+        .onChange(of: section.refreshToken(for: .settings)) { Task { await model?.load() } }
     }
 }
 

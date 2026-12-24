@@ -8,6 +8,7 @@ struct ClustersScreen: View {
 
     @Environment(ProfilesStore.self) private var profiles
     @Environment(StatusStore.self) private var banner
+    @Environment(SectionStore.self) private var section
     @State private var editor: ClustersEditorState?
     @State private var profileToDelete: Profile?
     @State private var deleting = false
@@ -43,13 +44,10 @@ struct ClustersScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(CD.bg)
-        .background {
-            // ⌘N opens the editor for a new cluster while this screen is visible.
-            if isVisible && editor == nil && profileToDelete == nil {
-                Button("New cluster") { editor = ClustersEditorState(profile: nil) }
-                    .keyboardShortcut("n", modifiers: .command)
-                    .opacity(0).accessibilityHidden(true).allowsHitTesting(false)
-            }
+        .onChange(of: section.refreshToken(for: .clusters)) { Task { await profiles.reload() } }
+        .onChange(of: section.newClusterToken) {
+            // An open editor or delete confirmation wins over ⌘N.
+            if editor == nil && profileToDelete == nil { editor = ClustersEditorState(profile: nil) }
         }
         .sheet(item: $editor) { state in
             ClustersEditorSheet(

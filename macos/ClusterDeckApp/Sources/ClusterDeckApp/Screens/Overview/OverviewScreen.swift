@@ -58,10 +58,7 @@ struct OverviewScreen: View {
             guard isVisible else { return }
             await model.loadStatuses(profiles: profiles.profiles, api: api)
         }
-        .onChange(of: section.refreshToken) {
-            guard isVisible else { return }
-            Task { await model.loadStatuses(profiles: profiles.profiles, api: api) }
-        }
+        .onChange(of: section.refreshToken(for: .overview)) { Task { await refresh() } }
     }
 
     private var clustersCard: some View {
