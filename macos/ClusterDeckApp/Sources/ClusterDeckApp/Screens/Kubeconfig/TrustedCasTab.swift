@@ -9,6 +9,7 @@ struct TrustedCasTab: View {
 
     @Environment(\.api) private var api
     @Environment(StatusStore.self) private var status
+    @Environment(SectionStore.self) private var section
     @State private var caToRemove: TrustedCaEntry?
     @State private var busy = false
 
@@ -52,9 +53,10 @@ struct TrustedCasTab: View {
                 }
             }
             if entries.isEmpty {
-                Text("No certificate authorities trusted yet across any profile")
-                    .font(CD.Typo.body).foregroundStyle(CD.textTertiary)
-                    .frame(maxWidth: .infinity).padding(CD.Space.s4)
+                CDEmptyState(systemImage: "checkmark.shield", title: "No trusted certificate authorities",
+                             description: "Trust a CA from a cluster’s Trust tab and it is listed here.", compact: true) {
+                    Button("Go to Clusters") { section.setSection(.clusters) }.buttonStyle(.cdSecondaryCompact)
+                }
             }
         }
         .accessibilityLabel("Trusted Certificate Authorities")

@@ -162,7 +162,7 @@ private struct InfrastructureContent: View {
                         Button("Refresh") { Task { await inventory.refresh() } }.buttonStyle(.cdPrimary)
                     }
                 } else if groups.isEmpty {
-                    CDEmptyState(title: "No matching machines", description: "No machines match \"\(model.filter)\".") {
+                    CDEmptyState(systemImage: "magnifyingglass", title: "No matching machines", description: "No machines match \"\(model.filter)\".") {
                         Button("Clear filter") { model.filter = "" }.buttonStyle(.cdSecondary)
                     }
                 } else {
@@ -185,8 +185,9 @@ private struct InfrastructureContent: View {
             VStack(spacing: CD.Space.s4) {
                 CDSkeleton(height: 36); CDSkeleton(height: 80); CDSkeleton(height: 200)
             }
+            .accessibilityElement(children: .ignore).accessibilityLabel("Loading inventory")
         } else if let error = inventory.error {
-            CDEmptyState(title: "Failed to load inventory", description: error) {
+            CDEmptyState(systemImage: "exclamationmark.triangle", title: "Failed to load inventory", description: error) {
                 Button("Retry") { Task { await inventory.refresh() } }.buttonStyle(.cdPrimary)
             }
         }

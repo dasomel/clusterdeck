@@ -6,9 +6,44 @@ enum CDButtonKind { case primary, secondary, danger }
 struct CDButtonStyle: ButtonStyle {
     var kind: CDButtonKind = .secondary
     var compact = false
-    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        CDButtonBody(kind: kind, compact: compact, configuration: configuration)
+    }
+}
+
+/// Hover/press wash shared by the button styles (a view, because a `ButtonStyle` cannot hold hover state).
+private struct CDInteractiveBackground: ViewModifier {
+    var fill: Color
+    var pressed: Bool
+    var radius: CGFloat = CD.Radius.md
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        content
+            .background {
+                ZStack {
+                    shape.fill(fill)
+                    shape.fill(pressed ? CD.pressRow : hovering && isEnabled ? CD.hoverRow : Color.clear)
+                }
+            }
+            .contentShape(shape)
+            // The system keyboard focus ring follows the control's rounded shape.
+            .contentShape(.focusEffect, shape)
+            .onHover { hovering = $0 }
+            .cdMotion(hovering)
+    }
+}
+
+private struct CDButtonBody: View {
+    var kind: CDButtonKind
+    var compact: Bool
+    var configuration: ButtonStyleConfiguration
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
         let fg: Color = switch kind {
         case .primary: CD.accentContrast
         case .secondary: CD.textPrimary
@@ -29,10 +64,18 @@ struct CDButtonStyle: ButtonStyle {
             .foregroundStyle(fg)
             .padding(.horizontal, compact ? CD.Space.s3 : CD.Space.s4)
             .frame(minHeight: compact ? 26 : CD.Size.rowHeight)
-            .background(bg.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: CD.Radius.md))
+            .modifier(CDInteractiveBackground(fill: bg, pressed: configuration.isPressed))
             .overlay(RoundedRectangle(cornerRadius: CD.Radius.md).stroke(stroke, lineWidth: 1))
             .opacity(isEnabled ? 1 : 0.5)
-            .contentShape(RoundedRectangle(cornerRadius: CD.Radius.md))
+    }
+}
+
+/// Borderless clickable row (nav items, fleet rows): hover and press wash over its own selected fill.
+struct CDRowButtonStyle: ButtonStyle {
+    var fill: Color = .clear
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(CDInteractiveBackground(fill: fill, pressed: configuration.isPressed))
     }
 }
 
@@ -56,10 +99,9 @@ struct CDIconButtonStyle: ButtonStyle {
             .font(.system(size: 13))
             .foregroundStyle(danger ? CD.danger : CD.textSecondary)
             .frame(width: size, height: size)
-            .background(configuration.isPressed ? CD.hoverRow : Color.clear, in: RoundedRectangle(cornerRadius: CD.Radius.md))
+            .modifier(CDInteractiveBackground(fill: .clear, pressed: configuration.isPressed))
             .overlay(RoundedRectangle(cornerRadius: CD.Radius.md).stroke(danger ? CD.dangerBorder : CD.border, lineWidth: 1))
             .opacity(isEnabled ? 1 : 0.5)
-            .contentShape(Rectangle())
     }
 }
 

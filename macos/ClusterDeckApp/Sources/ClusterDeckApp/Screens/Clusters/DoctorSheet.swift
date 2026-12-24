@@ -84,9 +84,11 @@ private struct DoctorHopCard: View {
             VStack(alignment: .leading, spacing: CD.Space.s2) {
                 HStack(alignment: .firstTextBaseline, spacing: CD.Space.s2) {
                     if diagnosing { CDSpinner(size: 14) } else {
-                        Image(systemName: look.symbol).foregroundStyle(look.color).accessibilityLabel(look.word)
+                        Image(systemName: look.symbol).foregroundStyle(look.color).accessibilityHidden(true)
+                            .contentTransition(.symbolEffect(.replace))
                     }
                     Text(title).font(CD.Typo.ui(CD.Typo.md, weight: .semibold)).foregroundStyle(CD.textPrimary)
+                        .accessibilityLabel("\(title): \(diagnosing ? "checking" : look.word)")
                     Spacer()
                     if detail != nil {
                         Button(showDetail ? "Hide details" : "Details") { expanded = !showDetail }
@@ -117,5 +119,9 @@ private struct DoctorHopCard: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .cdMotion(hop)
+        .cdMotion(diagnosing)
+        .cdMotion(showDetail)
     }
 }

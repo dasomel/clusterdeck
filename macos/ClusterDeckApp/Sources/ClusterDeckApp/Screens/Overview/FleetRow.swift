@@ -7,6 +7,7 @@ struct FleetRow: View {
     var onConnect: (String) -> Void
 
     @Environment(ClusterSessionsStore.self) private var sessions
+    @State private var hovering = false
 
     /// "3 hosts · bastion · v1.30.0".
     static func subtitle(profile: Profile, status: VerificationResult?) -> String {
@@ -26,9 +27,8 @@ struct FleetRow: View {
                         .font(CD.Typo.ui(CD.Typo.xs)).foregroundStyle(CD.textTertiary)
                 }
                 .frame(minWidth: 160, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(CDRowButtonStyle())
             .accessibilityLabel("Open cluster \(profile.name)")
             .accessibilityHint(Self.subtitle(profile: profile, status: status))
 
@@ -37,7 +37,11 @@ struct FleetRow: View {
             ConnectButton(profile: profile, title: "Connect / Sync", onNeedsWindow: { onConnect(profile.id) })
         }
         .padding(.horizontal, CD.Space.s4).padding(.vertical, CD.Space.s3)
+        .background(hovering ? CD.hoverRow : Color.clear, in: RoundedRectangle(cornerRadius: CD.Radius.md))
         .background(CD.bgElevated, in: RoundedRectangle(cornerRadius: CD.Radius.md))
         .overlay(RoundedRectangle(cornerRadius: CD.Radius.md).stroke(CD.border, lineWidth: 1))
+        .onHover { hovering = $0 }
+        .cdMotion(hovering)
+        .accessibilityElement(children: .contain)
     }
 }

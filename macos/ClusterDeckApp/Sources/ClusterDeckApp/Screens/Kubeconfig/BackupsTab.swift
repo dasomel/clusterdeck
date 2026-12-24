@@ -65,8 +65,8 @@ struct BackupsTab: View {
                     }
                 }
                 if backups.isEmpty {
-                    Text("No backups found in ~/.kube/bak").font(CD.Typo.body).foregroundStyle(CD.textTertiary)
-                        .frame(maxWidth: .infinity).padding(CD.Space.s4)
+                    CDEmptyState(systemImage: "archivebox", title: "No backups in ~/.kube/bak",
+                                 description: "Backups appear here when your kubeconfig is moved or merged.", compact: true)
                 }
             }
             .accessibilityLabel("Kubeconfig Backups")

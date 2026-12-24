@@ -21,8 +21,11 @@ struct LocalRuntimePanel: View {
                 Text("Discovery for Colima, Lima, and Vagrant. Colima/Lima instances support Start/Stop/Restart, VM shell, and Docker/kube context access. Colima/Lima instances can be deleted here; Vagrant machines are deleted from the Infrastructure inventory.")
                     .font(CD.Typo.ui(CD.Typo.xs)).foregroundStyle(CD.textTertiary)
                 if model.hosts.isEmpty {
-                    Text("No local runtimes discovered on this Mac.")
-                        .font(CD.Typo.ui(CD.Typo.sm)).foregroundStyle(CD.textTertiary).padding(.vertical, CD.Space.s3)
+                    CDEmptyState(systemImage: "server.rack", title: "No local runtimes discovered",
+                                 description: "Start a Colima, Lima or Vagrant machine on this Mac, then refresh.", compact: true) {
+                        Button("Refresh") { Task { await model.reload() } }
+                            .buttonStyle(.cdSecondaryCompact).disabled(model.loading)
+                    }
                 } else {
                     VStack(spacing: 0) {
                         ForEach(model.hosts, id: \.self) { host in HostRow(model: model, host: host) }

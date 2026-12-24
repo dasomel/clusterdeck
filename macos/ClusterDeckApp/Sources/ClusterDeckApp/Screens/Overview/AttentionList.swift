@@ -56,5 +56,6 @@ struct AttentionList: View {
         .padding(.horizontal, CD.Space.s3).padding(.vertical, CD.Space.s2)
         .background(CD.bgSunken, in: RoundedRectangle(cornerRadius: CD.Radius.md))
         .overlay(RoundedRectangle(cornerRadius: CD.Radius.md).stroke(CD.border, lineWidth: 1))
+        .accessibilityElement(children: .contain)
     }
 }

@@ -108,8 +108,16 @@ struct MenuBarView: View {
             .foregroundStyle(CD.textTertiary)
             .padding(.horizontal, CD.Space.s2)
             if profiles.profiles.isEmpty {
-                Text(profiles.loading ? "Loading…" : "No clusters configured")
-                    .font(CD.Typo.body).foregroundStyle(CD.textSecondary).padding(.horizontal, CD.Space.s2)
+                if profiles.loading {
+                    CDBusyLabel(title: "Loading…", systemImage: nil, busy: true)
+                        .font(CD.Typo.body).foregroundStyle(CD.textSecondary).padding(.horizontal, CD.Space.s2)
+                } else {
+                    CDEmptyState(systemImage: "shippingbox", title: "No clusters configured",
+                                 description: "Add a cluster to connect from the menu bar.", compact: true) {
+                        Button("Add cluster") { Task { await commands.perform(.newCluster) } }
+                            .buttonStyle(.cdSecondaryCompact)
+                    }
+                }
             } else {
                 ScrollView {
                     VStack(spacing: 2) {

@@ -6,6 +6,7 @@ struct ManagedTab: View {
 
     @Environment(\.api) private var api
     @Environment(StatusStore.self) private var status
+    @Environment(SectionStore.self) private var section
 
     var body: some View {
         CDTableContainer {
@@ -43,8 +44,10 @@ struct ManagedTab: View {
                 }
             }
             if managedConfigs.isEmpty {
-                Text("No managed profile kubeconfigs configured").font(CD.Typo.body).foregroundStyle(CD.textTertiary)
-                    .frame(maxWidth: .infinity).padding(CD.Space.s4)
+                CDEmptyState(systemImage: "doc.text", title: "No managed kubeconfigs",
+                             description: "Add a kubeconfig source to a cluster to manage it here.", compact: true) {
+                    Button("Go to Clusters") { section.setSection(.clusters) }.buttonStyle(.cdSecondaryCompact)
+                }
             }
         }
         .accessibilityLabel("Managed Profile Kubeconfigs")

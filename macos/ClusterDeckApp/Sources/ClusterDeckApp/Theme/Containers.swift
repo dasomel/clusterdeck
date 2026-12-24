@@ -74,9 +74,10 @@ struct CDCollapsibleCard<Title: View, Actions: View, Content: View>: View {
                     Spacer()
                     actions()
                 }
-                if open { content() }
+                if open { content().transition(.opacity) }
             }
         }
+        .cdMotion(open)
     }
 }
 
@@ -85,23 +86,30 @@ struct CDEmptyState<Actions: View>: View {
     var systemImage: String?
     var title: String
     var description: String?
+    /// Smaller form for empties inside a list, table, card or popover.
+    var compact: Bool
     @ViewBuilder var actions: () -> Actions
 
-    init(systemImage: String? = nil, title: String, description: String? = nil, @ViewBuilder actions: @escaping () -> Actions = { EmptyView() }) {
-        self.systemImage = systemImage; self.title = title; self.description = description; self.actions = actions
+    init(systemImage: String? = nil, title: String, description: String? = nil, compact: Bool = false,
+         @ViewBuilder actions: @escaping () -> Actions = { EmptyView() }) {
+        self.systemImage = systemImage; self.title = title; self.description = description; self.compact = compact; self.actions = actions
     }
 
     var body: some View {
         VStack(spacing: CD.Space.s2) {
-            if let systemImage { Image(systemName: systemImage).font(.system(size: 28)).foregroundStyle(CD.textTertiary) }
-            Text(title).font(CD.Typo.title).foregroundStyle(CD.textPrimary)
+            if let systemImage {
+                Image(systemName: systemImage).font(.system(size: compact ? 20 : 28)).foregroundStyle(CD.textTertiary)
+                    .accessibilityHidden(true)
+            }
+            Text(title).font(compact ? CD.Typo.ui(CD.Typo.md, weight: .semibold) : CD.Typo.title).foregroundStyle(CD.textPrimary)
+                .multilineTextAlignment(.center)
             if let description {
-                Text(description).font(CD.Typo.body).foregroundStyle(CD.textSecondary).multilineTextAlignment(.center)
+                Text(description).font(compact ? CD.Typo.caption : CD.Typo.body).foregroundStyle(CD.textSecondary).multilineTextAlignment(.center)
             }
             HStack(spacing: CD.Space.s2) { actions() }
         }
         .frame(maxWidth: .infinity)
-        .padding(CD.Space.s6)
+        .padding(compact ? CD.Space.s4 : CD.Space.s6)
     }
 }
 
@@ -157,15 +165,21 @@ struct CDMeter: View {
     var body: some View {
         if let max, max > 0 {
             let fraction = Swift.min(1, Swift.max(0, value / max))
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: CD.Radius.sm).fill(CD.border)
-                RoundedRectangle(cornerRadius: CD.Radius.sm)
-                    .fill(value > max || warning ? CD.warning : CD.accent)
-                    .frame(width: width * fraction)
+            let over = value > max || warning
+            HStack(spacing: CD.Space.s1) {
+                if over {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9)).foregroundStyle(CD.warning)
+                }
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: CD.Radius.sm).fill(CD.border)
+                    RoundedRectangle(cornerRadius: CD.Radius.sm)
+                        .fill(over ? CD.warning : CD.accent)
+                        .frame(width: width * fraction)
+                }
+                .frame(width: width, height: 6)
             }
-            .frame(width: width, height: 6)
             .accessibilityElement()
-            .accessibilityValue("\(Int(value)) of \(Int(max))")
+            .accessibilityValue(AccessibilityText.meter(value: value, max: max, over: over))
         }
     }
 }
@@ -240,6 +254,7 @@ struct CDTableRow<Content: View>: View {
             .background(selected ? CD.accentSoft : (hovering ? CD.hoverRow : Color.clear))
             .overlay(alignment: .bottom) { Rectangle().fill(CD.border).frame(height: 1) }
             .onHover { hovering = $0 }
+            .accessibilityElement(children: .contain)
     }
 }
 

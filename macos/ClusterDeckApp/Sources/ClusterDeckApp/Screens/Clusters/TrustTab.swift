@@ -3,6 +3,8 @@ import SwiftUI
 /// Port of TrustTab.tsx: discovered cluster CAs with trust / remove confirmations.
 struct TrustTab: View {
     var caViews: [DiscoveredCaView]
+    var scanning: Bool
+    var onScan: () -> Void
     var caActionBusy: Bool
     var caRemoveBusy: Bool
     var onTrust: (DiscoveredCaView) async -> Void
@@ -19,8 +21,11 @@ struct TrustTab: View {
             ClustersCardTitle(text: "Cluster Certificate Authorities (\(caViews.count))")
         } content: {
             if caViews.isEmpty {
-                CDEmptyState(title: "No certificate authorities found. Scan endpoints first.",
-                             description: "Certificate authority discovery runs automatically after connecting or scanning endpoints.")
+                CDEmptyState(systemImage: "checkmark.shield", title: "No certificate authorities found",
+                             description: "Scan the cluster's endpoints to discover its certificate authorities.") {
+                    Button(action: onScan) { CDBusyLabel(title: scanning ? "Scanning…" : "Scan endpoints", systemImage: nil, busy: scanning) }
+                        .buttonStyle(.cdSecondaryCompact).disabled(scanning)
+                }
             } else {
                 VStack(spacing: 0) {
                     ForEach(caViews) { ca in

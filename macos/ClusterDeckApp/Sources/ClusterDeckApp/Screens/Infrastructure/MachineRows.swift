@@ -60,25 +60,37 @@ struct MachineRow<NameCell: View>: View {
                     .padding(.leading, nested ? CD.Space.s6 : 0)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                resources.frame(width: InfraColumns.resources, alignment: .leading)
+                resources.accessibilityLabel(AccessibilityText.field("CPU and memory", resourcesText))
+                    .frame(width: InfraColumns.resources, alignment: .leading)
                 Text(Format.formatDisk(machine.diskGib, machine.diskUsedGib))
                     .font(CD.Typo.ui(CD.Typo.xs)).monospacedDigit().foregroundStyle(CD.textPrimary)
+                    .accessibilityLabel(AccessibilityText.field("Disk", Format.formatDisk(machine.diskGib, machine.diskUsedGib)))
                     .frame(width: InfraColumns.disk, alignment: .leading)
-                address.frame(width: InfraColumns.address, alignment: .leading)
+                address.accessibilityLabel(AccessibilityText.field("Address", machine.ips.isEmpty ? Format.dash : machine.ips.joined(separator: ", ")))
+                    .frame(width: InfraColumns.address, alignment: .leading)
                 Text(Format.formatDateMs(createdAt))
                     .font(CD.Typo.ui(CD.Typo.xs)).monospacedDigit().foregroundStyle(CD.textPrimary)
                     .help(Format.formatDateTimeTooltip(createdAt) ?? "")
+                    .accessibilityLabel(AccessibilityText.field("Created", Format.formatDateMs(createdAt)))
                     .frame(width: InfraColumns.created, alignment: .leading)
-                CDPill(k8s).frame(width: InfraColumns.k8s, alignment: .leading)
+                CDPill(k8s)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(AccessibilityText.field("Kubernetes", k8s.label))
+                    .frame(width: InfraColumns.k8s, alignment: .leading)
             }
             .padding(.vertical, 4)
         }
         .accessibilityElement(children: .contain)
     }
 
+    private var resourcesText: String {
+        if machine.cpu == nil && machine.memoryGib == nil { return Format.dash }
+        return "\(machine.cpu.map { Format.formatNum($0) + " CPU" } ?? Format.dash) · \(machine.memoryGib.map { Format.formatNum($0) + " GiB" } ?? Format.dash)"
+    }
+
     @ViewBuilder private var resources: some View {
         if machine.cpu != nil || machine.memoryGib != nil {
-            Text("\(machine.cpu.map { Format.formatNum($0) + " CPU" } ?? Format.dash) · \(machine.memoryGib.map { Format.formatNum($0) + " GiB" } ?? Format.dash)")
+            Text(resourcesText)
                 .font(CD.Typo.ui(CD.Typo.xs)).monospacedDigit().foregroundStyle(CD.textPrimary)
         } else {
             Text(Format.dash).foregroundStyle(CD.textTertiary)

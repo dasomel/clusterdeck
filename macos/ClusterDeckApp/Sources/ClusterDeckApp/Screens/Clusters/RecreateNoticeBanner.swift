@@ -6,6 +6,9 @@ struct RecreateNoticeBanner: View {
     var name: String
     var notice: RecreateNotice
     @AppStorage private var dismissedAt: String
+    /// Mirrors the stored dismissal so the exit can animate (`AppStorage` writes drop the transaction).
+    @State private var closed: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(profileId: String, name: String, notice: RecreateNotice, defaults: UserDefaults = .standard) {
         self.name = name
@@ -24,14 +27,17 @@ struct RecreateNoticeBanner: View {
     }
 
     var body: some View {
-        if dismissedAt != notice.detectedAt {
+        if dismissedAt != notice.detectedAt && closed != notice.detectedAt {
             VStack(alignment: .leading, spacing: CD.Space.s2) {
                 HStack(alignment: .firstTextBaseline) {
-                    Image(systemName: "info.circle.fill").foregroundStyle(CD.info)
+                    Image(systemName: "info.circle.fill").foregroundStyle(CD.info).accessibilityHidden(true)
                     Text(Self.summary(name: name, healed: notice.healed))
                         .font(CD.Typo.ui(CD.Typo.md, weight: .semibold)).foregroundStyle(CD.textPrimary)
                     Spacer()
-                    Button { dismissedAt = notice.detectedAt } label: {
+                    Button {
+                        withAnimation(CD.motion(reduce: reduceMotion)) { closed = notice.detectedAt }
+                        dismissedAt = notice.detectedAt
+                    } label: {
                         Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
                     }
                     .buttonStyle(.plain).foregroundStyle(CD.textSecondary).help("Dismiss").accessibilityLabel("Dismiss")
@@ -44,6 +50,7 @@ struct RecreateNoticeBanner: View {
             .background(CD.infoSoft, in: RoundedRectangle(cornerRadius: CD.Radius.md))
             .overlay(RoundedRectangle(cornerRadius: CD.Radius.md).stroke(CD.infoBorder, lineWidth: 1))
             .accessibilityElement(children: .contain)
+            .transition(.opacity)
         }
     }
 }

@@ -4,6 +4,7 @@ import SwiftUI
 struct KubeconfigTab: View {
     var profile: Profile
     var merging: Bool
+    var onEdit: () -> Void
     var onMerge: () async -> Void
     var onManage: () -> Void
 
@@ -45,8 +46,10 @@ struct KubeconfigTab: View {
                 }
             }
         } else {
-            CDEmptyState(title: "No kubeconfig configured for this cluster.",
-                         description: "Add a kubeconfig source in Edit Cluster to fetch and merge Kubernetes credentials.")
+            CDEmptyState(systemImage: "doc.badge.gearshape", title: "No kubeconfig configured for this cluster",
+                         description: "Add a kubeconfig source to fetch and merge Kubernetes credentials.") {
+                Button("Edit cluster", action: onEdit).buttonStyle(.cdPrimary)
+            }
         }
     }
 
