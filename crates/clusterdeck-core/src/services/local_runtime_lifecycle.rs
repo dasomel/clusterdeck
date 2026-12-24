@@ -42,7 +42,7 @@ pub(super) const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Also reused by `config::LocalRuntimeSource` (Issue: stale Colima/Lima SSH port after VM
 /// restart) to record which local runtime a profile's host came from, hence the `Serialize` /
 /// `Deserialize` derives below: that struct is persisted to `profiles.yaml` and round-tripped
-/// through Tauri commands, in addition to this module's own string-parsed usage.
+/// through the FFI commands, in addition to this module's own string-parsed usage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LocalRuntimeProvider {
@@ -144,7 +144,7 @@ impl InstanceKey {
 
 /// Per-(provider, instance) in-flight marker, so a second Start/Stop/Restart on the same
 /// instance while one is already running is rejected instead of racing two CLI invocations
-/// against the same VM. Managed as Tauri app state (`lib.rs`'s `.manage(...)`).
+/// against the same VM. Held by `clusterdeck-ffi`'s `state.rs` as a process-wide static.
 #[derive(Debug, Default)]
 pub struct LifecycleGuard(Mutex<HashSet<InstanceKey>>);
 

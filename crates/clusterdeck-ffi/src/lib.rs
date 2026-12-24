@@ -1,7 +1,7 @@
 //! UniFFI surface for the SwiftUI shell.
 //!
 //! One JSON-in/JSON-out entry point (`invoke`) covers the whole command surface: the core types
-//! already carry the serde contract the Tauri IPC used, so Swift decodes them with `Codable`
+//! already carry the serde contract the UI has used since before ADR-0016, so Swift decodes them with `Codable`
 //! instead of every record being re-declared for UniFFI. Lifecycle hooks are separate calls.
 
 mod dispatch;

@@ -14,8 +14,8 @@ Reference contract: https://github.com/dasomel/openforge/blob/main/docs/agent-ex
 | tool contract | Rust service operation and `CommandRunner` call shape |
 | resolved target | validated host/bastion/profile/path plus concrete operation |
 | resolved arguments | final argv/environment/file mutation derived after `services/validate.rs` checks |
-| request-side authorization | product workflow + explicit opt-in settings + Tauri/Rust command boundary |
-| execution boundary | Rust service + `CommandRunner`; React is presentation only |
+| request-side authorization | product workflow + explicit opt-in settings + FFI dispatcher (`crates/clusterdeck-ffi/src/dispatch.rs`) and core `caller` gate (ADR-0014, ADR-0016) |
+| execution boundary | Rust service + `CommandRunner`; the SwiftUI shell is presentation only |
 | post-state verification | SSH/kubectl/file verification already owned by the corresponding service |
 | evidence | operation result/correlation metadata with credentials and private-key contents excluded |
 
@@ -29,7 +29,7 @@ Reference contract: https://github.com/dasomel/openforge/blob/main/docs/agent-ex
 
 ## Required invariants
 
-1. React or model-generated text never directly executes processes or writes sensitive files. Rust resolves the concrete operation first.
+1. UI (SwiftUI shell) or model-generated text never directly executes processes or writes sensitive files. Rust resolves the concrete operation first.
 2. All process execution continues through `CommandRunner`; a parallel raw process path is a security defect.
 3. Values reaching SSH argv, managed file paths, host identifiers, or other privileged sinks are revalidated at the sink using the existing validation boundary.
 4. Passwords remain environment-only (`SSHPASS` with `sshpass -e`) and private-key contents never enter frontend state, logs, evidence, or an agent context.
@@ -41,4 +41,4 @@ Reference contract: https://github.com/dasomel/openforge/blob/main/docs/agent-ex
 
 ## Adoption boundary
 
-This reduced profile adds no new Tauri command, filesystem permission, process capability, SSH behavior, or Kubernetes administration feature. The full OpenForge session/invocation grant and exact-call human approval model becomes necessary if ClusterDeck evolves from its explicit desktop workflow into an autonomous executor capable of remote mutation or multi-step side effects.
+This reduced profile adds no new FFI dispatcher command, filesystem permission, process capability, SSH behavior, or Kubernetes administration feature. The full OpenForge session/invocation grant and exact-call human approval model becomes necessary if ClusterDeck evolves from its explicit desktop workflow into an autonomous executor capable of remote mutation or multi-step side effects.

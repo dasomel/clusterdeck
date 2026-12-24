@@ -206,7 +206,7 @@ pub async fn probe_profile_hosts(
 }
 
 // Split out of `bootstrap_profile` so the password-mode-host skip can be unit tested against a
-// FakeRunner, the same way commands/profiles.rs's save_profile_with_paths is -- the tauri
+// FakeRunner, the same way commands/profiles.rs's save_profile_with_paths is -- the public
 // command itself hardcodes SystemRunner/ClusterDeckPaths::resolve(), which a test should not
 // invoke for real.
 async fn bootstrap_profile_hosts(

@@ -2,6 +2,8 @@
 
 Status: Proposed
 
+> Shell details superseded by [ADR-0016](0016-rust-core-swiftui-native-shell.md): Tauri commands, IPC and WebView memory below now mean the FFI dispatcher and the SwiftUI shell; the credential rules still stand.
+
 ## Context
 
 ClusterDeck discovers ingress/gateway endpoints (`k8s_endpoints.rs`, `DiscoveredEndpoint { host, ip, source, resource_name: "<ns>/<name>" }`) so a user can open ArgoCD, Grafana, Keycloak, Harbor, Gitea, Superset and similar services from a freshly recreated cluster. The next thing that user needs is the service's initial admin login, which today means running `kubectl get secret … -o jsonpath | base64 -d` by hand for every service on every recreate.

@@ -229,7 +229,7 @@ fn is_bind_failure(stderr: &str) -> bool {
 }
 
 /// D5b: one manager per app process. A `static` (like `store.rs`'s `PROFILE_WRITE_MUTEX`)
-/// rather than Tauri managed state because the tunnel is needed deep inside
+/// rather than state passed in by the caller because the tunnel is needed deep inside
 /// `kubeconfig::fetch_and_store`, which is reached from several commands and from
 /// `ensure_profile_kubeconfig`; threading `State` through all of them would touch every caller.
 static GLOBAL: LazyLock<TunnelManager> =

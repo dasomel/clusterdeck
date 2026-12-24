@@ -1,4 +1,4 @@
-//! Process-wide guards the Tauri shell used to hold in managed state.
+//! Process-wide guards shared by every dispatched command.
 
 use std::sync::OnceLock;
 

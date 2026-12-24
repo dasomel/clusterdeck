@@ -139,7 +139,7 @@ separate, ongoing setting from the bootstrap-only password above:
 - `password`: SSH connects using `sshpass -e` with the password carried through the `SSHPASS`
   environment variable, never as a `-p <password>` argv element or written to disk. Connect,
   Test Connection, and kubeconfig fetch all honor the selected mode. The password itself lives
-  only in frontend React state for the duration of the action and is cleared afterward; it is
+  only in SwiftUI shell memory for the duration of the action and is cleared afterward; it is
   never persisted to profile YAML, generated SSH config, or logs.
 - Password mode is refused entirely when a profile uses a bastion (Connect, Test Connection, and
   kubeconfig fetch all return a clear error rather than attempting the connection). The jump hop

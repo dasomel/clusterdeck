@@ -46,50 +46,43 @@ clusterdeck/
 │   ├── ARCHITECTURE.md
 │   ├── SECURITY.md
 │   └── 03-mvp-design.md
-├── index.html
-├── package.json
-├── tsconfig.json
-└── vite.config.ts
+├── Cargo.toml                   # workspace and single product version
+└── Makefile                     # make verify / dev / release
 ```
 
-## 4. Frontend structure
+## 4. Shell structure
 
-The first UI deliberately follows a compact macOS utility pattern rather than a large platform console.
+The UI deliberately follows a compact macOS utility pattern rather than a large platform console. It is presentation only (`macos/ClusterDeckApp/Sources/ClusterDeckApp/`).
 
 ```text
-App
-├── Sidebar
-│   └── Profile list
-├── Header
-│   └── selected Profile + refresh
-├── Connect card
-├── Hosts card
-├── Kubernetes card
-└── Connection flow card
+MainWindow (NavRail) + menu-bar extra
+├── Overview
+├── Clusters         profile list + detail: Nodes / Endpoints / Trust / Kubeconfig tabs
+├── Infrastructure   VM inventory + Local Runtime panel
+├── Kubeconfig
+└── Settings
 ```
 
-Later these components should move into feature directories following the KubeMetal organization style:
-
 ```text
-src/components/
-├── profiles/
-├── hosts/
-├── connection/
-├── kubeconfig/
-├── status/
-└── common/
+API/          typed calls over the UniFFI dispatcher
+Models/       Codable mirrors of core types
+State/        observable stores
+Screens/      one directory per screen
+Components/   profile editor and confirmation sheets
+Support/      presentation logic
+Theme/        design tokens and shared views
 ```
 
 ## 5. Rust backend structure
 
-Rust is the system boundary. Frontend code must not execute SSH, kubectl, filesystem writes, or credential handling directly.
+Rust is the system boundary. Shell (SwiftUI) code must not execute SSH, kubectl, filesystem writes, or credential handling directly.
 
 ```text
 commands/
   app.rs             app metadata
   profiles.rs        profile CRUD/load/save
   connection.rs      high-level connection workflow (SSH, kubeconfig fetch/backup/merge)
-  local_runtime.rs   detect_local_hosts (Colima/Lima/Vagrant: Profile prefill + Settings dashboard)
+  local_runtime.rs   detect_local_hosts (Colima/Lima/Vagrant: Profile prefill + Local Runtime panel)
   ca_trust.rs        discover/trust/replace/remove CA trust status (private CA local trust)
   inventory.rs       discover_inventory, create_profile_from_environment (Infrastructure VM inventory)
 
@@ -97,15 +90,14 @@ services/
   process.rs         executable discovery + async command runner
   config.rs          Profile/Host/Bastion/kubeconfig domain types
   local_runtime.rs   local VM detection (Colima/Lima/Vagrant), incl. arch/CPU/memory/disk/Docker
-                      context, for Profile-editor prefill and the read-only Settings dashboard
+                      context, for Profile-editor prefill and the Local Runtime panel
   k8s_endpoints.rs   Kubernetes API endpoint discovery (APISIX/Ingress/Istio/Gateway API/Service)
   ca_trust.rs        CA discovery, fingerprinting, and macOS login-keychain trust (private CA local trust)
   inventory/         multi-provider VM inventory (Colima/VirtualBox/VMware Fusion/Vagrant), identity
                       reconciliation, and environment profile generation (ADR-0008)
 ```
 
-The frontend adds `StatusBanner`, `KubeconfigManager`, and `ConfirmModal` components alongside
-`ProfileEditor`; see [ARCHITECTURE.md](ARCHITECTURE.md) sections 14-17 for the local runtime
+See [ARCHITECTURE.md](ARCHITECTURE.md) sections 14-17 for the local runtime
 detection, Kubernetes endpoint discovery, private CA local trust, and infrastructure VM inventory features.
 
 The existing process helper intentionally searches common macOS paths because bundled `.app` processes do not necessarily inherit the user's login-shell PATH. This follows the same defensive pattern used by KubeMetal.

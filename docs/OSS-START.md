@@ -25,7 +25,7 @@ ClusterDeck follows a lightweight OpenForge-inspired baseline for starting and m
 - Define boundaries before implementing features.
 - Keep domain models independent from UI components.
 - Keep Rust as the security-sensitive/system integration boundary.
-- Keep React/TypeScript focused on presentation and user interaction.
+- Keep the SwiftUI shell focused on presentation and user interaction.
 - Prefer the smallest change that solves the problem.
 - Avoid premature replacement of mature system tools such as OpenSSH and `kubectl`.
 - Add tests at the lowest practical level and integration verification for critical user journeys.

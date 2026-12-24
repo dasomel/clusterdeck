@@ -1,8 +1,7 @@
 use crate::services::process::CommandRunner;
 
-// D4 (amended): WKWebView denies `navigator.clipboard.readText()`, so the webview cannot check
-// "is the clipboard still what I copied". NSPasteboard's changeCount answers that without the
-// secret ever leaving the webview. Cost: one `osascript` spawn per call; escape: drop the
+// D4 (amended): "is the clipboard still what I copied" is answered by NSPasteboard's changeCount,
+// so the secret is never read back. Cost: one `osascript` spawn per call; escape: drop the
 // commands and let the UI say the clipboard is not auto-cleared.
 
 const COUNT_SCRIPT: [&str; 2] = [

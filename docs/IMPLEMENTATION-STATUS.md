@@ -1,6 +1,6 @@
 # Implementation Status
 
-Last verified: 2026-12-11 against the default branch (`993c07a`) after release 0.9.2 (2026-11-25).
+Last updated: 2026-12-24 against the default branch (`5f26e91`) after release 0.10.0 (2026-12-22). The 0.10.0 entry was checked against the source; earlier entries were last verified 2026-12-11 (`993c07a`).
 
 This file records current default-branch behavior, not future product direction.
 
@@ -36,6 +36,7 @@ This file records current default-branch behavior, not future product direction.
 - (0.8.3) Settings screen (sidebar, `⌘,`) to choose the browser and terminal ClusterDeck opens, with fallback to the system default (see [ADR-0015](adr/0015-browser-and-terminal-settings.md)). A Colima/Lima profile's stored SSH endpoint and generated SSH config follow the VM's current port after a restart, and actions on a stopped VM fail fast.
 - (0.9.0) Delete Colima/Lima runtimes, single inventory machines (Colima, Vagrant) and whole environment groups behind a two-step typed confirmation and a lifecycle lock (see [ADR-0012](adr/0012-local-runtime-delete.md)).
 - (0.9.1–0.9.2) Test connection updates only the SSH step and keeps the last persisted Kubeconfig/Verify state; Detect local VMs refuses to fill a Vagrant host with a volatile `127.0.0.1:<port>` forward.
+- (0.10.0) The Tauri/React shell was replaced by the native SwiftUI app (workflow and on-disk formats unchanged, [ADR-0016](adr/0016-rust-core-swiftui-native-shell.md)). Requires macOS 14 or later; releases are ad-hoc signed `.app`/`.dmg` built by `scripts/build-app.sh`; adds a menu-bar extra with per-cluster quick actions and a new app icon.
 
 ## In progress
 
@@ -45,7 +46,7 @@ This file records current default-branch behavior, not future product direction.
 
 - Unit/FakeRunner tests prove application control flow but cannot prove real OpenSSH, kubectl, native filesystem, or target-cluster behavior; critical-path changes require real-binary/runtime evidence where practical.
 - Password-mode SSH authentication (#26) is covered by unit tests that assert on real argv/env construction (no `BatchMode=yes`, has `StrictHostKeyChecking=accept-new`, uses `sshpass -e` with `SSHPASS`), but has not been exercised against a real password-authenticating SSH target: no such target was available in the development environment (the local Colima VM used for other real-process checks only supports key-based auth).
-- The application remains macOS-first; other platform support should not be inferred from portable Rust/React code alone.
+- The application remains macOS-first; other platform support should not be inferred from a portable Rust core alone.
 
 ## Not claimed
 
@@ -77,5 +78,5 @@ This file records current default-branch behavior, not future product direction.
 - `.omc/plans/infradeck-merge.md` (InfraDeck absorption plan and architectural amendments)
 - `docs/adr/0011-built-in-local-dns.md` (built-in local DNS with per-zone `/etc/resolver` entries)
 - `docs/LOCAL-DNS.md` (built-in local DNS user guide and troubleshooting)
-- `CHANGELOG.md` (0.7.0 through 0.9.2) and tags `v0.7.0`–`v0.9.2`
+- `CHANGELOG.md` (0.7.0 through 0.10.0) and release tags
 - `docs/adr/0012-local-runtime-delete.md`, `docs/adr/0013-update-check.md`, `docs/adr/0014-service-login-credentials.md`, `docs/adr/0015-browser-and-terminal-settings.md`

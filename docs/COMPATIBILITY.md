@@ -74,16 +74,23 @@ ClusterDeck designs state to be backward-tolerable, but downgrades below schema 
 
 ## 3. Code Signing & Gatekeeper Policy
 
-### 3.1 Current Status (0.6.1)
+### 3.1 Current Status (0.10.0)
 - ClusterDeck is currently built with **ad-hoc code signing** (`codesign --sign -` in `scripts/build-app.sh`).
 - Because ClusterDeck is distributed as an open-source tool without an active Apple Developer ID certificate:
-  1. macOS Gatekeeper may flag the `.app` or `.dmg` on first download ("unidentified developer").
-  2. Users must clear the quarantine attribute after copying to `/Applications`:
-     ```bash
-     xattr -d com.apple.quarantine /Applications/ClusterDeck.app
-     ```
-  3. The internal DNS responder copied to `~/.clusterdeck/bin/clusterdeck-dns` inherits the ad-hoc signature of the source bundle. It runs as a user LaunchAgent without kernel/system extension entitlements.
+  1. macOS Gatekeeper blocks the first launch of a downloaded copy ("unidentified developer"); see [3.2](#32-first-launch-gatekeeper).
+  2. The internal DNS responder copied to `~/.clusterdeck/bin/clusterdeck-dns` inherits the ad-hoc signature of the source bundle. It runs as a user LaunchAgent without kernel/system extension entitlements.
 
-### 3.2 1.0.0 Release Strategy
+### 3.2 First Launch (Gatekeeper)
+
+Copy `ClusterDeck.app` to `/Applications`, then:
+
+1. **macOS 15 or later:** open the app once (it is blocked), then click **Open Anyway** in System Settings → Privacy & Security.
+2. **macOS 14:** right-click the app and choose **Open**.
+3. **Fallback** if neither works: remove the quarantine attribute, only for a copy downloaded from this repository's GitHub Releases:
+   ```bash
+   xattr -d com.apple.quarantine /Applications/ClusterDeck.app
+   ```
+
+### 3.3 1.0.0 Release Strategy
 - **Initial 1.0.0 Release:** Released as a self-built / open-source developer tool with detailed installation and Gatekeeper verification guidance.
 - **Future Developer ID Signing:** Setting up Apple Developer Program enrollment, Developer ID Application certificates, and automated Apple Notarization in `.github/workflows/release.yml` is scheduled as a post-1.0 milestone once project sponsorship/credentials are provisioned.

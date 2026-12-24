@@ -74,16 +74,23 @@ ClusterDeck의 모든 런타임 상태 파일은 오직 `~/.clusterdeck/` 아래
 
 ## 3. 코드 서명 및 배포 정책 (Code Signing & Distribution Policy)
 
-### 3.1 현재 상태 (0.6.1)
+### 3.1 현재 상태 (0.10.0)
 - ClusterDeck은 현재 **ad-hoc 코드 서명**(`scripts/build-app.sh`의 `codesign --sign -`)으로 빌드됩니다.
 - 현재 Apple Developer ID 인증서 없이 오픈 소스로 배포되므로:
-  1. 최초 다운로드 후 실행 시 macOS Gatekeeper 경고("확인되지 않은 개발자")가 발생할 수 있습니다.
-  2. 사용자는 `/Applications`에 복사한 후 격리(quarantine) 속성을 해제해야 합니다:
-     ```bash
-     xattr -d com.apple.quarantine /Applications/ClusterDeck.app
-     ```
-  3. `~/.clusterdeck/bin/clusterdeck-dns`로 복사되는 로컬 DNS 응답기 바이너리 역시 원본 앱 번들의 ad-hoc 서명을 그대로 유지하며, 커널/시스템 확장이 아닌 일반 사용자 LaunchAgent로 안전하게 실행됩니다.
+  1. 다운로드한 앱의 최초 실행은 macOS Gatekeeper가 차단합니다("확인되지 않은 개발자"). [3.2](#32-최초-실행-gatekeeper)를 참조합니다.
+  2. `~/.clusterdeck/bin/clusterdeck-dns`로 복사되는 로컬 DNS 응답기 바이너리 역시 원본 앱 번들의 ad-hoc 서명을 그대로 유지하며, 커널/시스템 확장이 아닌 일반 사용자 LaunchAgent로 안전하게 실행됩니다.
 
-### 3.2 1.0.0 릴리스 전략
+### 3.2 최초 실행 (Gatekeeper)
+
+`ClusterDeck.app`을 `/Applications`에 복사한 뒤:
+
+1. **macOS 15 이상:** 앱을 한 번 실행해 차단된 후, 시스템 설정 → 개인정보 보호 및 보안에서 **그래도 열기**를 클릭합니다.
+2. **macOS 14:** 앱을 오른쪽 클릭하고 **열기**를 선택합니다.
+3. **대안:** 위 방법이 동작하지 않으면 격리(quarantine) 속성을 제거합니다. 이 저장소의 GitHub Releases에서 받은 사본에만 사용합니다.
+   ```bash
+   xattr -d com.apple.quarantine /Applications/ClusterDeck.app
+   ```
+
+### 3.3 1.0.0 릴리스 전략
 - **초기 1.0.0 배포:** 명확한 설치 및 Gatekeeper 우회 안내 문서를 동반한 자체 빌드/오픈소스 개발자 도구 형태로 릴리스합니다.
 - **향후 Developer ID 서명 도입:** Apple Developer Program 등록, 공식 Developer ID Application 인증서 서명 및 `.github/workflows/release.yml` 내 공증(Notarization) 자동화는 프로젝트 스폰서십 및 인증서 발급이 완료되는 포스트 1.0 마일스톤으로 진행합니다.
