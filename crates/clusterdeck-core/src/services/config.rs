@@ -113,7 +113,7 @@ impl HostMapping {
     }
 }
 
-/// Identifies the local Colima/Lima instance a `Profile`'s host was created from. See
+/// Identifies the local Colima/Lima instance or Vagrant project a `Profile`'s host was created from. See
 /// `Profile::local_runtime` for why this exists.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalRuntimeSource {
@@ -181,6 +181,36 @@ pub struct KubeconfigSource {
     pub control_plane: String, // Host.name of the source host
     pub local_path: String,
     pub context: String,
+}
+
+impl LocalRuntimeSource {
+    /// `instance` is a VM name for Colima/Lima and the absolute project directory for Vagrant;
+    /// each reaches argv/env, so persistence boundaries check the matching rule.
+    pub fn is_safe(&self) -> bool {
+        use crate::services::local_runtime_lifecycle::LocalRuntimeProvider;
+        match self.provider {
+            LocalRuntimeProvider::Vagrant => {
+                crate::services::validate::is_safe_vagrant_project_dir(&self.instance)
+            }
+            _ => crate::services::validate::is_safe_local_runtime_instance_name(&self.instance),
+        }
+    }
+
+    /// Whether two sources name the same environment (Vagrant directories compared canonically).
+    pub fn same_environment(
+        &self,
+        other: &Self,
+        canonicalize: &dyn Fn(&std::path::Path) -> Option<std::path::PathBuf>,
+    ) -> bool {
+        use crate::services::local_runtime_lifecycle::LocalRuntimeProvider;
+        if self.provider != other.provider {
+            return false;
+        }
+        let path = |s: &str| canonicalize(std::path::Path::new(s)).unwrap_or_else(|| s.into());
+        self.instance == other.instance
+            || (self.provider == LocalRuntimeProvider::Vagrant
+                && path(&self.instance) == path(&other.instance))
+    }
 }
 
 fn default_port() -> u16 {

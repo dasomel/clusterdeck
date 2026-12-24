@@ -107,7 +107,7 @@ pub(super) fn acquire_all<'a>(
 /// Absolute, existing, canonical directory that contains a `Vagrantfile`. This is the only form
 /// that reaches `VAGRANT_CWD`, so a symlink or `..` cannot redirect the destroy.
 pub(super) async fn canonical_vagrant_project_dir(dir: &str) -> Result<String, String> {
-    if !validate::is_safe_vagrant_project_dir(dir) {
+    if !validate::is_plain_vagrant_project_dir(dir) {
         return Err(format!("invalid Vagrant project directory: {dir}"));
     }
     let canonical = tokio::fs::canonicalize(dir)
@@ -126,7 +126,7 @@ pub(super) async fn canonical_vagrant_project_dir(dir: &str) -> Result<String, S
         .to_str()
         .ok_or_else(|| format!("project directory is not valid UTF-8: {dir}"))?
         .to_string();
-    if !validate::is_safe_vagrant_project_dir(&canonical) {
+    if !validate::is_plain_vagrant_project_dir(&canonical) {
         return Err(format!("invalid Vagrant project directory: {dir}"));
     }
     Ok(canonical)
@@ -226,7 +226,7 @@ pub async fn plan_instance(
     }
 
     let dir = project_dir.ok_or("a Vagrant machine needs its project directory")?;
-    if !validate::is_safe_vagrant_project_dir(dir) {
+    if !validate::is_plain_vagrant_project_dir(dir) {
         return Err(format!("invalid Vagrant project directory: {dir}"));
     }
     let entries = fetch_vagrant_entries(runner).await?;

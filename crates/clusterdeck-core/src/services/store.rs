@@ -961,6 +961,36 @@ profiles:
             legacy
         );
     }
+
+    #[test]
+    fn vagrant_source_roundtrips_keeps_unknown_keys_and_rejects_relative_dirs() {
+        use crate::services::local_runtime_lifecycle::LocalRuntimeProvider;
+        let paths = temp_paths("vagrant-source");
+        std::fs::create_dir_all(paths.profiles_file().parent().unwrap()).unwrap();
+        std::fs::write(
+            paths.profiles_file(),
+            "profiles:\n  sso:\n    name: SSO\n    hosts: []\n    future_key: kept\n",
+        )
+        .unwrap();
+        let mut profile = get_profile(&paths, "sso").unwrap();
+        assert!(profile.local_runtime.is_none());
+        let source = |dir: &str| LocalRuntimeSource {
+            provider: LocalRuntimeProvider::Vagrant,
+            instance: dir.into(),
+        };
+        profile.local_runtime = Some(source("/Users/x/my lab"));
+        upsert_profile(&paths, profile.clone()).unwrap();
+        let yaml = std::fs::read_to_string(paths.profiles_file()).unwrap();
+        assert!(yaml.contains("future_key: kept"), "{yaml}");
+        let loaded = get_profile(&paths, "sso").unwrap().local_runtime.unwrap();
+        assert_eq!(loaded.instance, "/Users/x/my lab");
+        assert_eq!(loaded.provider, LocalRuntimeProvider::Vagrant);
+
+        for bad in ["relative/dir", "/a\nb", ""] {
+            profile.local_runtime = Some(source(bad));
+            assert!(upsert_profile(&paths, profile.clone()).is_err(), "{bad:?}");
+        }
+    }
 }
 
 #[cfg(test)]

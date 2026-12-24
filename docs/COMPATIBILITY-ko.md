@@ -70,6 +70,11 @@ ClusterDeck의 모든 런타임 상태 파일은 오직 `~/.clusterdeck/` 아래
 ### 2.2 0.4.0 미만 버전으로 다운그레이드
 - 0.4.0 미만 버전은 `~/.clusterdeck/kubeconfigs/` 아래의 격리 파일을 사용하지 않으므로, 다운그레이드 후 클러스터에 다시 **Connect**하여 설정을 재동기화해야 합니다.
 
+### 2.3 Vagrant 소스 프로필
+- **배경:** 프로필에 `local_runtime: {provider: vagrant, instance: <프로젝트 디렉터리>}`를 기록할 수 있습니다([ADR-0012 개정](adr/0012-local-runtime-delete.md)).
+- **다운그레이드 시 동작:** 이 provider가 없는 빌드는 해당 프로필을 유효하지 않은 것으로 보고 숨깁니다. 데이터는 `profiles.yaml`에 남습니다. 남아 있는 동안 그 빌드는 resolver 보호 모드(1.3)를 유지하고, 환경에서 프로필 만들기를 거부합니다.
+- **복구:** 다시 업그레이드하거나 해당 프로필의 `local_runtime` 블록을 삭제합니다.
+
 ---
 
 ## 3. 코드 서명 및 배포 정책 (Code Signing & Distribution Policy)

@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-31
+- Amended: 2026-12-24 (Vagrant as a profile source, see the last section)
 - Amends: [ADR-0007](0007-local-runtime-lifecycle-actions.md) D7 ("Create/delete/reconfigure ... out of bounds")
 
 ## Context
@@ -170,7 +171,7 @@ plan and executor.
 
 `vagrant destroy -f <machine name>` runs with `VAGRANT_CWD=<canonical project dir>` through
 `CommandRunner::run_bounded_with_env` (the runner has no cwd support). The directory must be
-absolute (`validate::is_safe_vagrant_project_dir`), exist, be canonicalized and contain a
+absolute (`validate::is_plain_vagrant_project_dir`), exist, be canonicalized and contain a
 `Vagrantfile`; the machine name passes `is_safe_local_runtime_instance_name`. The id never reaches
 argv, so Vagrant's id-prefix resolution (measured on 2.4.9: two ids sharing a prefix resolve to the
 first VM) cannot select another machine. The `LocalRuntimePanel` no longer offers Vagrant delete
@@ -302,3 +303,37 @@ the code against the real index.
   inherited `VAGRANT_*` (real `sh`), identity swapped or name-prefix id appearing after the first
   destroy stops the rest (destroyed / not deleted / skipped), stale set growing before prune skips
   the prune. Not run against real Vagrant.
+
+## Amendment 2026-12-24: Vagrant in `LocalRuntimeProvider` (amends D3)
+
+**Decision.** `LocalRuntimeProvider` gains `Vagrant`, so a profile can record
+`local_runtime: {provider: vagrant, instance: <absolute project directory>}`. It is a profile source
+only: `from_str` rejects it, every lifecycle action refuses it, and delete still uses
+`DeletableRuntimeProvider`.
+
+**Reason.** Recreated or restarted Vagrant machines change their SSH port, address or key. Connect,
+Test, Verify and hosts sync re-resolve them with `vagrant ssh-config` (`VAGRANT_CWD`), as they
+already do for Colima and Lima.
+
+**Execution gate.** `vagrant ssh-config` evaluates the directory's `Vagrantfile`, which is Ruby, and
+the path comes from `profiles.yaml`. Therefore:
+
+- persistence accepts only an absolute directory with no `..` and no control characters that, if it
+  exists, equals its canonical form (`validate::is_safe_vagrant_project_dir`);
+- the refresh runs nothing unless that check passes and the directory holds both a `Vagrantfile` and
+  `.vagrant/machines/` (evidence that the user ran `vagrant up` there). Otherwise the saved
+  endpoint is used unchanged.
+
+The gate does not bind the `Vagrantfile` content: whoever can edit that file, or plant both a file
+and a `.vagrant/machines/` directory and also edit `profiles.yaml`, can still run code.
+
+**Failure behaviour.** A machine Vagrant reports as not ready (not created, powered off) fails
+Connect with a `vagrant up` hint when it is the control plane, or when every host is down. Each
+`ssh-config` call is limited to 8 s and the address probe to 6 s; no second call follows a timeout.
+
+**Cost.** Builds without this variant cannot read such a profile: it is treated as invalid and
+hidden. The lossless store keeps its data. A project directory later replaced by a symlink also
+makes the profile invalid until the path is corrected.
+
+**Escape hatch.** Delete the `local_runtime` block of the profile in `profiles.yaml`. The profile
+keeps its saved endpoints and no Vagrant command runs for it.

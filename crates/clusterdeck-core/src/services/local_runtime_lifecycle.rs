@@ -33,6 +33,8 @@ pub(super) const LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(600);
 /// indefinitely while `LifecycleGuard`'s per-instance lock is held.
 pub(super) const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
+const VAGRANT_LIFECYCLE_UNSUPPORTED: &str = "Vagrant lifecycle actions are not supported";
+
 /// The provider dispatch for lifecycle actions. Deliberately narrower than
 /// `DiscoveredLocalHost.provider: String` (which also carries "Vagrant") — Phase 2 only builds
 /// start/stop/restart/shell for Colima and Lima (ADR-0007 D1); routing a free string into argv
@@ -48,6 +50,9 @@ pub(super) const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum LocalRuntimeProvider {
     Colima,
     Lima,
+    /// Profile source only (`Profile.local_runtime`, instance = project directory), used to
+    /// re-resolve endpoints. `from_str` rejects it, so no lifecycle command can select it.
+    Vagrant,
 }
 
 impl LocalRuntimeProvider {
@@ -57,6 +62,7 @@ impl LocalRuntimeProvider {
         match self {
             LocalRuntimeProvider::Colima => "Colima",
             LocalRuntimeProvider::Lima => "Lima",
+            LocalRuntimeProvider::Vagrant => "Vagrant",
         }
     }
 
@@ -77,9 +83,10 @@ impl FromStr for LocalRuntimeProvider {
     }
 }
 
-/// Provider dispatch for delete only (ADR-0012). Kept separate from `LocalRuntimeProvider`
-/// because that enum is persisted in `profiles.yaml` and gates start/stop/shell, none of which
-/// Vagrant supports; widening it would leak "vagrant" into both.
+/// Provider dispatch for delete only (ADR-0012). Kept separate from `LocalRuntimeProvider`,
+/// which is persisted in `profiles.yaml` and gates start/stop/shell. That enum also has a
+/// `Vagrant` variant, but only as a profile source: `from_str` rejects it and every lifecycle
+/// action refuses it (ADR-0012 amendment 2026-12-24).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeletableRuntimeProvider {
@@ -282,6 +289,7 @@ pub async fn start_instance(
             )
             .await?
         }
+        LocalRuntimeProvider::Vagrant => return Err(VAGRANT_LIFECYCLE_UNSUPPORTED.into()),
     };
     Ok(LifecycleActionResult {
         success: output.success,
@@ -316,6 +324,7 @@ pub async fn stop_instance(
             )
             .await?
         }
+        LocalRuntimeProvider::Vagrant => return Err(VAGRANT_LIFECYCLE_UNSUPPORTED.into()),
     };
     Ok(LifecycleActionResult {
         success: output.success,
@@ -358,6 +367,7 @@ pub async fn restart_instance(
             "limactl",
             vec!["start".to_string(), instance_name.to_string()],
         ),
+        LocalRuntimeProvider::Vagrant => return Err(VAGRANT_LIFECYCLE_UNSUPPORTED.into()),
     };
 
     let combined = tokio::time::timeout(LIFECYCLE_TIMEOUT, async {
@@ -403,6 +413,8 @@ fn shell_command(provider: LocalRuntimeProvider, instance_name: &str) -> Termina
     let argv: Vec<String> = match provider {
         LocalRuntimeProvider::Colima => vec!["colima", "ssh", "--profile", instance_name],
         LocalRuntimeProvider::Lima => vec!["limactl", "shell", instance_name],
+        // Unreachable: `open_shell` fails in `find_fresh_instance` first (no name matches).
+        LocalRuntimeProvider::Vagrant => vec!["vagrant", "ssh", instance_name],
     }
     .into_iter()
     .map(String::from)
@@ -940,6 +952,7 @@ mod tests {
             disk_bytes: None,
             docker_context: docker_context.map(str::to_string),
             volatile_forward: false,
+            vagrant_project_dir: None,
         }
     }
 

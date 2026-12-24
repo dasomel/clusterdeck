@@ -25,6 +25,7 @@ struct DiscoveredLocalHost: Codable, Sendable, Hashable {
     var diskBytes: Int64?
     var dockerContext: String?
     var volatileForward: Bool?
+    var vagrantProjectDir: String?
 }
 
 struct BackupKubeconfigResult: Codable, Sendable, Hashable {

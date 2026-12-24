@@ -43,7 +43,7 @@ pub fn apply(
         }
     }
     if let Some(lr) = &t.local_runtime {
-        if !crate::services::validate::is_safe_local_runtime_instance_name(&lr.instance) {
+        if !lr.is_safe() {
             return Err(format!("invalid local_runtime instance: {}", lr.instance));
         }
     }
@@ -52,6 +52,22 @@ pub fn apply(
         .iter()
         .position(|p| p.id == t.id)
         .or_else(|| super::legacy::candidate(profiles, t, canonicalize));
+    // A profile already bound to this environment (e.g. created in the editor under another id)
+    // is updated, keeping its settings. Ambiguity falls through to the collision check.
+    let by_source = existing_idx
+        .is_none()
+        .then(|| {
+            let source = t.local_runtime.as_ref()?;
+            let mut matches = profiles.iter().enumerate().filter(|(_, p)| {
+                p.local_runtime
+                    .as_ref()
+                    .is_some_and(|s| s.same_environment(source, canonicalize))
+            });
+            let (idx, _) = matches.next()?;
+            matches.next().is_none().then_some(idx)
+        })
+        .flatten();
+    let existing_idx = existing_idx.or(by_source);
 
     // R1: If a DIFFERENT profile already uses the same address+port, REFUSE.
     for (idx, p) in profiles.iter().enumerate() {
@@ -77,11 +93,7 @@ pub fn apply(
         let first_cp = t
             .hosts
             .iter()
-            .find(|h| {
-                ["master", "control", "server"]
-                    .iter()
-                    .any(|w| h.name.contains(w))
-            })
+            .find(|h| crate::services::local_runtime::is_control_plane_name(&h.name))
             .unwrap_or(&t.hosts[0]);
         let profile = Profile {
             id: t.id.clone(),
@@ -109,8 +121,14 @@ pub fn apply(
     let profile = &mut profiles[idx];
     let id = profile.id.clone();
     let mut updated = vec![];
+    // Colima hosts are named differently by the editor and inventory.
+    let lone_host = by_source.is_some() && profile.hosts.len() == 1 && t.hosts.len() == 1;
     for spec in &t.hosts {
-        if let Some(h) = profile.hosts.iter_mut().find(|h| h.name == spec.name) {
+        if let Some(h) = profile
+            .hosts
+            .iter_mut()
+            .find(|h| lone_host || h.name == spec.name)
+        {
             let changed = h.address != spec.address || h.port != spec.port;
             if changed {
                 h.address = spec.address.clone();
@@ -122,7 +140,11 @@ pub fn apply(
             updated.push(spec.name.clone());
         }
     }
-    if let Some(instance) = t.local_runtime.as_ref().filter(|_| id == t.id) {
+    let adopts_source = |s: &&LocalRuntimeSource| {
+        id == t.id
+            || s.provider == crate::services::local_runtime_lifecycle::LocalRuntimeProvider::Vagrant
+    };
+    if let Some(instance) = t.local_runtime.as_ref().filter(adopts_source) {
         if profile.local_runtime.is_none() {
             profile.local_runtime = Some(instance.clone());
         }
@@ -289,6 +311,41 @@ mod tests {
             serde_json::to_value(&profiles[0].kubeconfig).unwrap(),
             serde_json::to_value(&kubeconfig_before).unwrap()
         );
+    }
+
+    #[test]
+    fn profile_bound_to_the_same_environment_is_updated_and_keeps_user_settings() {
+        use crate::services::config::{HostMapping, LocalRuntimeSource};
+        use crate::services::local_runtime_lifecycle::LocalRuntimeProvider;
+        let source = LocalRuntimeSource {
+            provider: LocalRuntimeProvider::Vagrant,
+            instance: "/nonexistent/lab".into(),
+        };
+        let mut existing = other_profile();
+        existing.id = "vagrant-lab".into(); // editor-style id, not the inventory hash id
+        existing.hosts = vec![target().hosts[0].clone()];
+        existing.gateway_address = Some("203.0.113.10".into());
+        existing.host_mapping = HostMapping::LocalDns;
+        existing.approved_dns_zones = vec!["lab.internal".into()];
+        existing.sso_username_template = Some("lab-{key}".into());
+        existing.local_runtime = Some(source.clone());
+        let mut profiles = vec![existing];
+        let mut t = target();
+        t.local_runtime = Some(source);
+        t.hosts[0].address = "192.168.1.50".into();
+
+        let (id, created, _) = apply(&mut profiles, &t).unwrap();
+
+        assert_eq!(
+            (id.as_str(), created, profiles.len()),
+            ("vagrant-lab", false, 1)
+        );
+        let p = &profiles[0];
+        assert_eq!(p.hosts[0].address, "192.168.1.50");
+        assert_eq!(p.gateway_address.as_deref(), Some("203.0.113.10"));
+        assert_eq!(p.host_mapping, HostMapping::LocalDns);
+        assert_eq!(p.approved_dns_zones, vec!["lab.internal"]);
+        assert_eq!(p.sso_username_template.as_deref(), Some("lab-{key}"));
     }
 
     #[test]
