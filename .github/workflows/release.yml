@@ -9,10 +9,33 @@ permissions:
   contents: write
 
 jobs:
+  # Release gate (docs/CI.md): version, then tests, before any draft or build exists.
+  check-version:
+    name: Check tag matches version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Check tag matches workspace version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: ./scripts/check-release-version.sh "$TAG"
+
+  test:
+    name: Test gate
+    needs: check-version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   # One draft release up front: two matrix jobs racing to create it by tagName can
   # produce duplicate drafts, so both upload to this release id instead.
   create-release:
     name: Create draft release
+    needs: test
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}
@@ -86,6 +109,22 @@ jobs:
       - name: Build ClusterDeck.app and .dmg
         run: ./scripts/build-app.sh --target ${{ matrix.target }} --dmg
 
+      # x86_64 runs under Rosetta on the arm64 runner. Install it so the x64 selftest is not
+      # silently skipped; the script still logs a skip if it is unavailable.
+      - name: Ensure Rosetta for the x86_64 smoke check
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: /usr/bin/pgrep -q oahd || sudo softwareupdate --install-rosetta --agree-to-license || true
+
+      - name: Smoke-check the built app
+        timeout-minutes: 5
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          arch=arm64
+          [ "$TARGET" = x86_64-apple-darwin ] && arch=x86_64
+          ./scripts/smoke-app.sh dist-app/ClusterDeck.app "$arch" "${TAG#v}"
+
       - name: Upload .dmg to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -100,3 +139,33 @@ jobs:
               "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=$(basename "$dmg")" \
               --input "$dmg"
           done
+
+  # Hashes what was actually uploaded to the draft, not the runners' local files.
+  checksums:
+    name: Upload SHA256SUMS.txt
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checksum the draft release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          api="repos/${GITHUB_REPOSITORY}/releases"
+          mkdir assets
+          gh api "$api/$RELEASE_ID/assets" --paginate --jq '.[] | "\(.id) \(.name)"' > assets.txt
+          while read -r id name; do
+            if [ "$name" = SHA256SUMS.txt ]; then
+              gh api --method DELETE "$api/assets/$id" # stale file from an earlier run
+            else
+              gh api -H "Accept: application/octet-stream" "$api/assets/$id" > "assets/$name"
+            fi
+          done < assets.txt
+          count=$(find assets -name '*.dmg' | wc -l)
+          [ "$count" -eq 2 ] || { echo "expected 2 .dmg assets, found $count" >&2; exit 1; }
+          (cd assets && sha256sum -- *) > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh api --method POST -H "Content-Type: text/plain" \
+            "https://uploads.github.com/$api/$RELEASE_ID/assets?name=SHA256SUMS.txt" \
+            --input SHA256SUMS.txt

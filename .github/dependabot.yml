@@ -11,14 +11,10 @@ updates:
     cooldown:
       default-days: 14
 
-  - package-ecosystem: "swift"
-    directory: "/macos/ClusterDeckApp"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 14
-
+  # No "swift" ecosystem on purpose: the only Package.swift (macos/ClusterDeckApp) declares no
+  # third-party dependencies, and its ClusterDeckFFI target lives in the gitignored, generated
+  # Sources/ClusterDeckApp/Generated, so `swift package show-dependencies` fails in Dependabot
+  # ("invalid custom path"). Re-add it if a Swift dependency is ever introduced.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
