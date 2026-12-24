@@ -15,8 +15,12 @@ struct ClusterHeader: View {
     var onDelete: () -> Void
     /// Replaces the React `connectButtonRef`: request keyboard focus on the Connect button.
     var focusConnect: Bool = false
+    var onFocused: () -> Void = {}
 
     @FocusState private var connectFocused: Bool
+    @State private var focusPassword = false
+
+    private var needsPassword: Bool { needsSshPassword || profile.bootstrap.enabled }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CD.Space.s2) {
@@ -52,8 +56,15 @@ struct ClusterHeader: View {
             }
 
             PasswordPrompt(needsSsh: needsSshPassword, needsBootstrap: profile.bootstrap.enabled,
-                           sshPassword: $sshPassword, bootstrapPassword: $bootstrapPassword)
+                           sshPassword: $sshPassword, bootstrapPassword: $bootstrapPassword, focus: $focusPassword)
         }
-        .onChange(of: focusConnect, initial: true) { _, wanted in if wanted { connectFocused = true } }
+        .onChange(of: focusConnect, initial: true) { _, wanted in
+            guard wanted else { return }
+            // Deferred: a freshly opened window cannot take focus during its first update.
+            Task { @MainActor in
+                if needsPassword { focusPassword = true } else { connectFocused = true }
+                onFocused()
+            }
+        }
     }
 }

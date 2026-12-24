@@ -20,6 +20,7 @@ struct AppStores {
     let section: SectionStore
     let theme: ThemeStore
     let updates: UpdateStore
+    let sessions: ClusterSessionsStore
 
     init(api: ClusterDeckAPI = .live) {
         self.api = api
@@ -29,6 +30,12 @@ struct AppStores {
         section = SectionStore()
         theme = ThemeStore()
         updates = UpdateStore(api: api)
+        let sessions = ClusterSessionsStore(api: api, banner: status, profiles: profiles)
+        self.sessions = sessions
+        profiles.onProfilesChanged = { [weak sessions] list in
+            sessions?.prune(keeping: Set(list.map(\.id)))
+            Task { await sessions?.refreshStatuses(list) }
+        }
     }
 }
 
@@ -41,6 +48,7 @@ extension View {
             .environment(s.section)
             .environment(s.theme)
             .environment(s.updates)
+            .environment(s.sessions)
             .environment(\.api, s.api)
             .preferredColorScheme(s.theme.preferredColorScheme)
     }

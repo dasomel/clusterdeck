@@ -9,12 +9,11 @@ struct ClusterDetail: View {
     var autoFocusConnect: Bool = false
     var isVisible: Bool = true
 
-    @Environment(\.api) private var api
     @Environment(ProfilesStore.self) private var profiles
-    @Environment(StatusStore.self) private var banner
     @Environment(SectionStore.self) private var section
-    @State private var session = ClusterSession()
-    @State private var tab = "nodes"
+    @Environment(ClusterSessionsStore.self) private var sessions
+
+    private var session: ClusterSession { sessions.session(for: profile) }
 
     private static let tabs: [CDTabBar.Tab] = [
         .init(id: "nodes", label: "Nodes"), .init(id: "endpoints", label: "Endpoints"),
@@ -31,12 +30,16 @@ struct ClusterDetail: View {
                 onConnect: { Task { await session.connect() } },
                 onTest: { Task { await session.testConnection() } },
                 onEdit: onEdit, onDelete: onDelete,
-                focusConnect: isVisible && autoFocusConnect)
+                focusConnect: isVisible && autoFocusConnect,
+                onFocused: { section.focusConnectFor = nil })
 
-            PatchRail(steps: Rail.derive(profile: profile, lastResult: session.lastResult, status: session.status, busy: session.busy),
+            PatchRail(steps: Rail.derive(profile: profile, lastResult: session.lastResult, status: session.status,
+                                         activity: session.activity),
                       variant: .full)
 
-            CDTabBar(tabs: Self.tabs, selection: $tab)
+            if let started = session.connectStartedAt { ConnectProgressLine(profile: profile, started: started) }
+
+            CDTabBar(tabs: Self.tabs, selection: $session.tab)
 
             ScrollView {
                 tabContent
@@ -62,8 +65,10 @@ struct ClusterDetail: View {
                                    onCancel: { session.closeConflictResolver() })
             }
         }
+        .onDisappear { sessions.existing(profile.id)?.clearSecrets() }
+        // Switching sections only hides the view, so onDisappear does not fire.
+        .onChange(of: isVisible) { _, visible in if !visible { session.clearSecrets() } }
         .task(id: profile) {
-            session.bind(api: api, banner: banner, profiles: profiles)
             session.setProfile(profile)
             await session.load()
         }
@@ -74,10 +79,10 @@ struct ClusterDetail: View {
     }
 
     @ViewBuilder private var tabContent: some View {
-        switch tab {
+        switch session.tab {
         case "endpoints":
             EndpointsTab(
-                profile: profile, isVisible: isVisible && tab == "endpoints",
+                profile: profile, isVisible: isVisible && session.tab == "endpoints",
                 lastResult: session.lastResult, hostsStatus: session.hostsStatus,
                 discoveringEndpoints: session.discoveringEndpoints, syncingHosts: session.syncingHosts,
                 clearingHosts: session.clearingHosts,
@@ -99,5 +104,29 @@ struct ClusterDetail: View {
             NodesTab(profile: profile, lastResult: session.lastResult, hostsStatus: session.hostsStatus,
                      onOpenSsh: { host in Task { await session.openSshSession(host) } })
         }
+    }
+}
+
+/// Elapsed-time line for a running Connect. The core reports no per-step progress, so it names the whole chain.
+private struct ConnectProgressLine: View {
+    var profile: Profile
+    var started: Date
+
+    private var chain: String {
+        var steps = profile.bootstrap.enabled ? ["SSH bootstrap", "SSH"] : ["SSH"]
+        if profile.kubeconfig != nil { steps += ["kubeconfig", "API verify"] }
+        return steps.joined(separator: " → ")
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: started, by: 1)) { context in
+            HStack(spacing: CD.Space.s2) {
+                CDSpinner(size: 12)
+                Text("\(chain) in progress (\(max(0, Int(context.date.timeIntervalSince(started))))s)…"
+                     + (profile.hostMapping == .off ? "" : " macOS may ask for your administrator password."))
+                    .font(CD.Typo.caption).foregroundStyle(CD.textSecondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

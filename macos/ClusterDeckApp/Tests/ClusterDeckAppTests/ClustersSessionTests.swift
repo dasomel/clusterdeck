@@ -160,7 +160,7 @@ final class ClustersSessionTests: XCTestCase {
         await s.mergeKubeconfig()
         XCTAssertFalse(s.merging)
         XCTAssertEqual(s.lastResult?.verification?.kubernetes, true)
-        XCTAssertEqual(s.lastResult?.hosts.first?.host, "cp1")
+        XCTAssertEqual(s.lastResult?.hosts, []) // unprobed hosts stay unknown
         XCTAssertEqual(banner.statusMessage?.title, "Added to ~/.kube/config")
         XCTAssertEqual(banner.statusMessage?.details, ["merged", "Safety backup created: /b/config.bak"])
     }

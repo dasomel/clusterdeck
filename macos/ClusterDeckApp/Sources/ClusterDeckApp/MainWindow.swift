@@ -9,6 +9,7 @@ struct MainWindow: View {
     @Environment(ThemeStore.self) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.api) private var api
+    @Environment(ClusterSessionsStore.self) private var sessions
     @State private var version = AppVersion.bundleVersion ?? "…"
 
     private var badges: [AppSection: Int] {
@@ -82,5 +83,9 @@ struct MainWindow: View {
         .background(CD.bg)
         .foregroundStyle(CD.textPrimary)
         .task { version = await AppVersion.current(api: api) }
+        // Closing the window does not reliably disappear its views. Sheets and the menu-bar panel cannot become main.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if (note.object as? NSWindow)?.canBecomeMain == true { sessions.clearSecrets() }
+        }
     }
 }

@@ -23,11 +23,12 @@ final class OverviewTests: XCTestCase {
             return .failure(APIError(message: "boom"))
         }
         let model = OverviewModel()
-        await model.loadStatuses(profiles: profiles, api: ClusterDeckAPI(backend: mock))
+        let sessions = ClusterSessionsStore(api: ClusterDeckAPI(backend: mock))
+        await model.loadStatuses(profiles: profiles, sessions: sessions)
         XCTAssertFalse(model.loadingStatuses)
-        XCTAssertNotNil(model.status(for: "a"))
-        XCTAssertNil(model.status(for: "b"))
-        let items = model.attention(profiles: profiles, inventory: nil)
+        XCTAssertNotNil(sessions.existing("a")?.status)
+        XCTAssertNil(sessions.existing("b")?.status)
+        let items = model.attention(profiles: profiles, inventory: nil, sessions: sessions)
         XCTAssertEqual(items.map(\.id).sorted(), ["profile-a-ssh-unreachable", "profile-c-no-hosts"])
         XCTAssertEqual(items.first { $0.id == "profile-a-ssh-unreachable" }?.severity, .fail)
     }
@@ -35,7 +36,7 @@ final class OverviewTests: XCTestCase {
     func testLoadStatusesNoopWithoutProfiles() async {
         let mock = MockBackend()
         let model = OverviewModel()
-        await model.loadStatuses(profiles: [], api: ClusterDeckAPI(backend: mock))
+        await model.loadStatuses(profiles: [], sessions: ClusterSessionsStore(api: ClusterDeckAPI(backend: mock)))
         XCTAssertTrue(mock.calls.isEmpty)
     }
 
@@ -73,12 +74,12 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(MenuBarHealth.derive(profile: p[1], status: nil), .warning)
     }
 
-    func testMenuBarModelLoadsStatuses() async throws {
+    func testSessionsStoreLoadsStatuses() async throws {
         let p = try decodeProfiles([("a", 1, true)])
         let mock = MockBackend()
         mock.stub("get_profile_status", json: #"{"ssh":true,"kubeconfig":true,"kubernetes":true}"#)
-        let model = MenuBarModel()
-        await model.load(profiles: p, api: ClusterDeckAPI(backend: mock))
-        XCTAssertEqual(model.health(p[0]), .healthy)
+        let store = ClusterSessionsStore(api: ClusterDeckAPI(backend: mock))
+        await store.refreshStatuses(p)
+        XCTAssertEqual(store.health(p[0]), .healthy)
     }
 }

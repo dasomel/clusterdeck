@@ -57,9 +57,11 @@ struct ClusterDeckMain: App {
             }
         }
 
-        MenuBarExtra("ClusterDeck", systemImage: "shippingbox") {
+        MenuBarExtra {
             MenuBarView()
                 .clusterDeckEnvironment(stores)
+        } label: {
+            MenuBarLabel(profiles: stores.profiles, sessions: stores.sessions)
         }
         .menuBarExtraStyle(.window)
     }
