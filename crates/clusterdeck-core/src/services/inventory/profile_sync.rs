@@ -11,8 +11,30 @@ pub use crate::services::inventory::identity::{
 use crate::services::inventory::model::Machine;
 use crate::services::inventory::{discover, CreateProfileOutcome};
 use crate::services::paths::ClusterDeckPaths;
-use crate::services::process::{CommandLimits, CommandRunner};
+use crate::services::process::{CommandLimits, CommandOutput, CommandRunner};
 use crate::services::store;
+
+/// Bounded SSH probe. Recreated VMs reuse NAT/forwarded endpoints, so a changed host key is
+/// expected, not an attack signal; prune and retry once (same policy as
+/// `ssh::run_with_host_key_retry`).
+pub(crate) async fn ssh_probe(
+    runner: &dyn CommandRunner,
+    host: &Host,
+    args: &[String],
+) -> Result<CommandOutput, String> {
+    let res = runner
+        .run_bounded_with_env("ssh", args, &[], CommandLimits::default())
+        .await;
+    match &res {
+        Ok(o) if !o.success && crate::services::ssh::is_host_key_changed_error(&o.stderr) => {
+            crate::services::ssh::prune_stale_host_keys(runner, host, None, &o.stderr).await;
+            runner
+                .run_bounded_with_env("ssh", args, &[], CommandLimits::default())
+                .await
+        }
+        _ => res,
+    }
+}
 
 /// Asks the running VM (over its forwarded SSH endpoint) for its private-network address, using
 /// the same scoring as `local_runtime::detect_vagrant`.
@@ -37,20 +59,10 @@ pub(crate) async fn probe_private_ip(
         auth: AuthMode::Key,
     };
     let args = crate::services::ssh::build_ssh_target_args(&host, None, &["ip -4 -o addr show"]);
-    let mut res = runner
-        .run_bounded_with_env("ssh", &args, &[], CommandLimits::default())
-        .await;
-    // Recreated VMs reuse NAT/forwarded endpoints, so a changed host key is expected, not an
-    // attack signal; prune and retry once (same policy as `ssh::run_with_host_key_retry`).
-    if let Ok(o) = &res {
-        if !o.success && crate::services::ssh::is_host_key_changed_error(&o.stderr) {
-            crate::services::ssh::prune_stale_host_keys(runner, &host, None, &o.stderr).await;
-            res = runner
-                .run_bounded_with_env("ssh", &args, &[], CommandLimits::default())
-                .await;
-        }
-    }
-    let out = res.ok().filter(|o| o.success)?;
+    let out = ssh_probe(runner, &host, &args)
+        .await
+        .ok()
+        .filter(|o| o.success)?;
     crate::services::local_runtime::extract_private_network_ip(&out.stdout, address)
         .filter(|ip| is_reachable_address(ip))
 }
@@ -108,6 +120,7 @@ pub async fn build_target(
             }),
             kubeconfig_path: "/etc/rancher/k3s/k3s.yaml".into(),
             context: "colima".into(),
+            control_plane: None,
         });
     }
 
@@ -228,11 +241,23 @@ pub async fn build_target(
         .await
         .map_err(|e| e.to_string())?;
 
-    let kubeconfig_path = if has_k3s {
-        "/etc/rancher/k3s/k3s.yaml".to_string()
-    } else {
-        "/etc/kubernetes/admin.conf".to_string()
+    // Same preference as detection: a machine that has a kubeconfig, control-plane names first.
+    let found = futures::future::join_all(hosts.iter().map(|h| async move {
+        let path = crate::services::local_runtime::guest_kubeconfig_path(runner, h).await?;
+        Some((h.name.clone(), path))
+    }))
+    .await;
+    let found = found
+        .iter()
+        .flatten()
+        .find(|(name, _)| crate::services::local_runtime::is_control_plane_name(name))
+        .or_else(|| found.iter().flatten().next());
+    let kubeconfig_path = match found {
+        Some((_, path)) => path.to_string(),
+        None if has_k3s => "/etc/rancher/k3s/k3s.yaml".to_string(),
+        None => "/etc/kubernetes/admin.conf".to_string(),
     };
+    let control_plane = found.map(|(name, _)| name.clone());
 
     let source = LocalRuntimeSource {
         provider: crate::services::local_runtime_lifecycle::LocalRuntimeProvider::Vagrant,
@@ -248,6 +273,7 @@ pub async fn build_target(
         local_runtime: source.is_safe().then_some(source),
         kubeconfig_path,
         context: base,
+        control_plane,
     })
 }
 
@@ -319,7 +345,6 @@ pub async fn create_profile_from_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::process::CommandOutput;
     use async_trait::async_trait;
 
     struct FakeCreateRunner {
@@ -443,6 +468,198 @@ profiles:
         build_target(runner, &env, &[m]).await
     }
 
+    /// Two machines; only the guest at `.12` has a kubeconfig.
+    struct KubeconfigOnSecondRunner;
+
+    #[async_trait]
+    impl CommandRunner for KubeconfigOnSecondRunner {
+        async fn run(&self, bin: &str, args: &[String]) -> Result<CommandOutput, String> {
+            let stdout = if bin == "ssh" && args.iter().any(|a| a.ends_with("@192.168.56.12")) {
+                "HAS_RKE2"
+            } else {
+                ""
+            };
+            Ok(CommandOutput {
+                stdout: stdout.into(),
+                stderr: String::new(),
+                success: true,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn vagrant_target_takes_the_control_plane_from_the_found_kubeconfig() {
+        let dir = std::env::temp_dir().join(format!("cd-target-kube-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.to_string_lossy().into_owned();
+        let machines =
+            [("master-1", "192.168.56.11"), ("node-2", "192.168.56.12")].map(|(name, ip)| {
+                let mut m = Machine::new("virtualbox", name, name);
+                m.orchestrator = Some("vagrant".into());
+                m.environment = env.clone();
+                m.state = "running".into();
+                m.ips = vec![ip.into()];
+                m
+            });
+        let target = build_target(&KubeconfigOnSecondRunner, &env, &machines)
+            .await
+            .unwrap();
+        assert_eq!(target.control_plane.as_deref(), Some("node-2"));
+        assert_eq!(target.kubeconfig_path, "/etc/rancher/rke2/rke2.yaml");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Guests answer the kubeconfig probe with the marker listed for their address.
+    struct GuestMarkerRunner(&'static [(&'static str, &'static str)]);
+
+    #[async_trait]
+    impl CommandRunner for GuestMarkerRunner {
+        async fn run(&self, bin: &str, args: &[String]) -> Result<CommandOutput, String> {
+            let marker = self.0.iter().find(|(ip, _)| {
+                bin == "ssh" && args.iter().any(|a| a.ends_with(&format!("@{ip}")))
+            });
+            Ok(CommandOutput {
+                stdout: marker.map_or("", |m| m.1).into(),
+                stderr: String::new(),
+                success: true,
+            })
+        }
+    }
+
+    async fn marker_target(
+        tag: &str,
+        runner: &dyn CommandRunner,
+        nodes: &[(&str, &str)],
+    ) -> Target {
+        let dir = std::env::temp_dir().join(format!("cd-target-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.to_string_lossy().into_owned();
+        let machines: Vec<Machine> = nodes
+            .iter()
+            .map(|(name, ip)| {
+                let mut m = Machine::new("virtualbox", name, name);
+                m.orchestrator = Some("vagrant".into());
+                m.environment = env.clone();
+                m.state = "running".into();
+                m.ips = vec![ip.to_string()];
+                m
+            })
+            .collect();
+        let target = build_target(runner, &env, &machines).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        target
+    }
+
+    #[tokio::test]
+    async fn single_host_target_probes_the_guest_kubeconfig() {
+        for (marker, path) in [
+            ("HAS_RKE2", "/etc/rancher/rke2/rke2.yaml"),
+            ("HAS_K0S", "/var/lib/k0s/pki/admin.conf"),
+        ] {
+            let markers = [("192.168.56.11", marker)].to_vec().leak();
+            let target = marker_target(
+                marker,
+                &GuestMarkerRunner(markers),
+                &[("node-1", "192.168.56.11")],
+            )
+            .await;
+            assert_eq!(target.kubeconfig_path, path);
+            assert_eq!(target.control_plane.as_deref(), Some("node-1"));
+        }
+    }
+
+    #[tokio::test]
+    async fn control_plane_name_wins_between_two_found_kubeconfigs() {
+        let runner = GuestMarkerRunner(&[
+            ("192.168.56.11", "HAS_KUBEADM"),
+            ("192.168.56.12", "HAS_RKE2"),
+        ]);
+        let target = marker_target(
+            "both",
+            &runner,
+            &[("node-1", "192.168.56.11"), ("master-1", "192.168.56.12")],
+        )
+        .await;
+        assert_eq!(target.control_plane.as_deref(), Some("master-1"));
+        assert_eq!(target.kubeconfig_path, "/etc/rancher/rke2/rke2.yaml");
+    }
+
+    #[tokio::test]
+    async fn no_found_kubeconfig_leaves_the_name_rule_and_default_path() {
+        let target = marker_target(
+            "none",
+            &GuestMarkerRunner(&[]),
+            &[("node-1", "192.168.56.11"), ("master-1", "192.168.56.12")],
+        )
+        .await;
+        assert_eq!(target.control_plane, None);
+        assert_eq!(target.kubeconfig_path, "/etc/kubernetes/admin.conf");
+        let mut profiles = vec![];
+        apply(&mut profiles, &target, &|_| None).unwrap();
+        let kubeconfig = profiles[0].kubeconfig.as_ref().unwrap();
+        assert_eq!(kubeconfig.control_plane, "master-1");
+    }
+
+    /// The kubeconfig probe hits a changed host key once, or hangs.
+    struct GuestProbeRunner {
+        hangs: bool,
+        ssh_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl CommandRunner for GuestProbeRunner {
+        async fn run(&self, bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+            let mut out = CommandOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                success: true,
+            };
+            if bin == "ssh" {
+                let n = self
+                    .ssh_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if self.hangs {
+                    std::future::pending::<()>().await;
+                }
+                if n == 0 {
+                    out.success = false;
+                    out.stderr = "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!".into();
+                } else {
+                    out.stdout = "HAS_RKE2".into();
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guest_kubeconfig_probe_prunes_a_changed_key_within_one_bound() {
+        let host = Host {
+            name: "n1".into(),
+            address: "192.168.56.11".into(),
+            port: 22,
+            user: "vagrant".into(),
+            identity_file: None,
+            auth: AuthMode::Key,
+        };
+        let guest = crate::services::local_runtime::guest_kubeconfig_path;
+        let stale = GuestProbeRunner {
+            hangs: false,
+            ssh_calls: Default::default(),
+        };
+        assert_eq!(
+            guest(&stale, &host).await,
+            Some("/etc/rancher/rke2/rke2.yaml")
+        );
+        let hung = GuestProbeRunner {
+            hangs: true,
+            ssh_calls: Default::default(),
+        };
+        let started = tokio::time::Instant::now();
+        assert_eq!(guest(&hung, &host).await, None);
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(10));
+    }
+
     #[tokio::test]
     async fn vagrant_loopback_only_is_refused_with_actionable_error() {
         let runner = SshConfigRunner {
@@ -545,6 +762,10 @@ profiles:
         );
     }
 
+    fn is_ip_probe(args: &[String]) -> bool {
+        args.iter().any(|a| a == "ip -4 -o addr show")
+    }
+
     /// First ssh probe fails with a changed host key; expects ssh-keygen pruning, then a retry.
     struct StaleKeyRunner {
         ssh_calls: std::sync::atomic::AtomicUsize,
@@ -566,13 +787,20 @@ profiles:
         async fn run_bounded_with_env(
             &self,
             bin: &str,
-            _args: &[String],
+            args: &[String],
             _env: &[(String, String)],
             _limits: CommandLimits,
         ) -> Result<CommandOutput, String> {
             if bin == "vagrant" {
                 return Ok(CommandOutput {
                     stdout: NAT_ADDR_CONFIG.into(),
+                    stderr: String::new(),
+                    success: true,
+                });
+            }
+            if !is_ip_probe(args) {
+                return Ok(CommandOutput {
+                    stdout: String::new(),
                     stderr: String::new(),
                     success: true,
                 });
@@ -636,7 +864,7 @@ profiles:
             env: &[(String, String)],
             limits: CommandLimits,
         ) -> Result<CommandOutput, String> {
-            if bin == "ssh" {
+            if bin == "ssh" && is_ip_probe(args) {
                 self.ssh_calls
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }

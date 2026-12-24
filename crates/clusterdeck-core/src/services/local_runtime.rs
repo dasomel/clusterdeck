@@ -85,6 +85,31 @@ async fn probe_guest(
         .map(|o| o.stdout)
 }
 
+/// The kubeconfig file present in a guest, if the key-auth probe finds one. A changed host key
+/// is pruned and retried; one time limit covers both attempts.
+pub(crate) async fn guest_kubeconfig_path(
+    runner: &dyn CommandRunner,
+    host: &crate::services::config::Host,
+) -> Option<&'static str> {
+    let safe = crate::services::validate::is_safe_ssh_identifier;
+    if !safe(&host.address)
+        || !safe(&host.user)
+        || host.identity_file.as_deref().is_some_and(|k| !safe(k))
+    {
+        return None;
+    }
+    let args = crate::services::ssh::build_ssh_target_args(host, None, &[GUEST_KUBECONFIG_SCRIPT]);
+    let out = tokio::time::timeout(
+        CommandLimits::default().timeout,
+        crate::services::inventory::ssh_probe(runner, host, &args),
+    )
+    .await
+    .ok()?
+    .ok()
+    .filter(|o| o.success)?;
+    found_kubeconfig(&out.stdout)
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SshConfigBlock {
     pub host: Option<String>,
@@ -1128,9 +1153,10 @@ pub async fn refresh_local_runtime_endpoint_detailed(
     }
 }
 
-// D-refresh-budget (ADR-0012 amendment): one host's worst case is two `ssh-config` calls plus one
-// probe (22s), which must stay well under `commands::connection`'s 30s refresh timeout. Hosts run
-// concurrently.
+// D-refresh-budget (ADR-0012 amendment): the worst case is two `ssh-config` calls in sequence (one
+// host: by name, then the sole machine; several: the whole project, then the hosts it did not
+// report) plus one probe (22s), which must stay well under `commands::connection`'s 30s refresh
+// timeout. Per-host work runs concurrently.
 const VAGRANT_SSH_CONFIG_TIMEOUT: Duration = Duration::from_secs(8);
 const VAGRANT_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -1148,13 +1174,18 @@ async fn resolve_vagrant_endpoint(
     dir: &Path,
     host_name: &str,
     single_host: bool,
+    listed: Option<&Option<crate::services::inventory::providers::VagrantSsh>>,
 ) -> VagrantEndpoint {
     use crate::services::inventory::identity::is_reachable_address;
     use crate::services::inventory::providers::{vagrant_ssh_config_checked, SshConfigFailure};
 
     let mut machine = host_name.to_string();
-    let mut ssh =
-        vagrant_ssh_config_checked(runner, dir, &machine, VAGRANT_SSH_CONFIG_TIMEOUT).await;
+    // An unsafe name must not reach the path joins below; the per-host call rejects it unrun.
+    let listed = listed.filter(|_| crate::services::validate::is_safe_path_segment(&machine));
+    let mut ssh = match listed {
+        Some(ssh) => ssh.clone().ok_or(SshConfigFailure::Other),
+        None => vagrant_ssh_config_checked(runner, dir, &machine, VAGRANT_SSH_CONFIG_TIMEOUT).await,
+    };
     // A renamed host in a one-machine project still maps to that machine. Not after a timeout:
     // a second hung call would not fit the budget.
     if single_host && matches!(ssh, Err(SshConfigFailure::Other)) {
@@ -1238,13 +1269,23 @@ async fn refresh_vagrant_endpoints(
         return EndpointRefresh::Unchanged;
     }
     let single_host = profile.hosts.len() == 1;
-    let resolved = futures::future::join_all(
-        profile
-            .hosts
-            .iter()
-            .map(|h| resolve_vagrant_endpoint(runner, dir, &h.name, single_host)),
-    )
-    .await;
+    // Several hosts share one Vagrant (Ruby) process; only those it did not report are asked
+    // individually, which also tells which machine is not ready.
+    let listed = if single_host {
+        Default::default()
+    } else {
+        crate::services::inventory::providers::vagrant_ssh_config_all(
+            runner,
+            dir,
+            VAGRANT_SSH_CONFIG_TIMEOUT,
+        )
+        .await
+    };
+    let resolved =
+        futures::future::join_all(profile.hosts.iter().map(|h| {
+            resolve_vagrant_endpoint(runner, dir, &h.name, single_host, listed.get(&h.name))
+        }))
+        .await;
 
     // Fail fast when the machine that matters is down: the control plane, else every host.
     let control_plane = profile

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::services::inventory::details::{self, parse_vmx};
@@ -133,10 +134,46 @@ pub async fn vagrant_ssh_config_checked(
     parse_vagrant_ssh(&out.stdout).ok_or(SshConfigFailure::Other)
 }
 
-fn parse_vagrant_ssh(stdout: &str) -> Option<VagrantSsh> {
-    let block = crate::services::local_runtime::parse_ssh_config_blocks(stdout)
+/// One `vagrant ssh-config` for every machine of the project, keyed by `Host` (the machine name).
+/// Vagrant aborts at the first machine that is not ready, after printing the ones before it, so
+/// the output is read whether or not the command succeeded. A name that is absent was not
+/// reported; `None` means it was, with values that do not validate.
+pub async fn vagrant_ssh_config_all(
+    runner: &dyn CommandRunner,
+    project_dir: &Path,
+    timeout: std::time::Duration,
+) -> HashMap<String, Option<VagrantSsh>> {
+    if !is_plain_project_dir(project_dir) {
+        return HashMap::new();
+    }
+    let env = [(
+        "VAGRANT_CWD".to_string(),
+        project_dir.to_string_lossy().into_owned(),
+    )];
+    let limits = CommandLimits {
+        timeout,
+        ..CommandLimits::default()
+    };
+    let Ok(out) = runner
+        .run_bounded_with_env("vagrant", &["ssh-config".to_string()], &env, limits)
+        .await
+    else {
+        return HashMap::new();
+    };
+    crate::services::local_runtime::parse_ssh_config_blocks(&out.stdout)
         .into_iter()
-        .next()?;
+        .filter_map(|b| Some((b.host.clone()?, validated_ssh(b))))
+        .collect()
+}
+
+fn parse_vagrant_ssh(stdout: &str) -> Option<VagrantSsh> {
+    crate::services::local_runtime::parse_ssh_config_blocks(stdout)
+        .into_iter()
+        .next()
+        .and_then(validated_ssh)
+}
+
+fn validated_ssh(block: crate::services::local_runtime::SshConfigBlock) -> Option<VagrantSsh> {
     let address = block
         .hostname
         .filter(|h| validate::is_safe_ip_address(h) || validate::is_safe_host_domain(h))?;
@@ -438,6 +475,58 @@ mod tests {
             .await
             .is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ssh_config_all_runs_once_without_a_machine_and_validates_each_block() {
+        let dir = temp_dir("all");
+        let runner = FakeVagrantRunner {
+            ssh_config: "Host a\n  HostName 192.168.56.7\n  User ops\n\nHost b\n  HostName -oProxyCommand=x\n  User ops\n".into(),
+            ..Default::default()
+        };
+
+        let all = vagrant_ssh_config_all(&runner, &dir, CommandLimits::default().timeout).await;
+        assert_eq!(all.len(), 2);
+        assert_eq!(all["a"].as_ref().unwrap().address, "192.168.56.7");
+        assert_eq!(all["b"], None);
+        let calls = runner.ssh_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, vec!["ssh-config"]);
+        assert_eq!(calls[0].1[0].0, "VAGRANT_CWD");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Text copied from Vagrant 2.4.9 `templates/locales/en.yml`, hard-wrapped as there. A
+    /// reworded release must be added to `is_not_ready`, not silently treated as `Other`.
+    #[test]
+    fn is_not_ready_matches_the_vagrant_2_4_messages() {
+        for (key, message) in [
+            (
+                "en.vagrant.errors.ssh_not_ready",
+                "The provider for this Vagrant-managed machine is reporting that it\nis not yet ready for SSH.",
+            ),
+            (
+                "en.vagrant.commands.status.not_created",
+                "The environment has not yet been created. Run `vagrant up` to",
+            ),
+            (
+                "en.vagrant.commands.common.vm_not_created",
+                "VM not created. Moving on...",
+            ),
+            (
+                "en.vagrant.commands.common.vm_not_running",
+                "VM is not currently running. Please, first bring it up with `vagrant up` then run this command.",
+            ),
+            (
+                "en.vagrant.commands.status.poweroff",
+                "The VM is powered off. To restart the VM, simply run `vagrant up`",
+            ),
+        ] {
+            assert!(is_not_ready(message), "{key}");
+        }
+        assert!(!is_not_ready(
+            "Vagrant failed to initialize at a very early stage"
+        ));
     }
 
     #[tokio::test]

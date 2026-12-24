@@ -15,6 +15,8 @@ pub struct Target {
     pub local_runtime: Option<LocalRuntimeSource>,
     pub kubeconfig_path: String,
     pub context: String,
+    /// Host where a kubeconfig was found; `None` falls back to the name rule.
+    pub control_plane: Option<String>,
 }
 
 // D5/D6: Apply target to typed Profiles. Validates via services/validate.rs,
@@ -93,7 +95,12 @@ pub fn apply(
         let first_cp = t
             .hosts
             .iter()
-            .find(|h| crate::services::local_runtime::is_control_plane_name(&h.name))
+            .find(|h| t.control_plane.as_ref() == Some(&h.name))
+            .or_else(|| {
+                t.hosts
+                    .iter()
+                    .find(|h| crate::services::local_runtime::is_control_plane_name(&h.name))
+            })
             .unwrap_or(&t.hosts[0]);
         let profile = Profile {
             id: t.id.clone(),
@@ -184,7 +191,20 @@ mod tests {
             local_runtime: None,
             kubeconfig_path: "/etc/kubernetes/admin.conf".into(),
             context: "lab".into(),
+            control_plane: None,
         }
+    }
+
+    #[test]
+    fn host_with_a_found_kubeconfig_wins_over_the_name_rule() {
+        let mut profiles = vec![];
+        let mut t = target();
+        t.control_plane = Some("worker-1".into());
+        apply(&mut profiles, &t).unwrap();
+        assert_eq!(
+            profiles[0].kubeconfig.as_ref().unwrap().control_plane,
+            "worker-1"
+        );
     }
 
     #[test]
