@@ -56,3 +56,7 @@ prevent discovery. The cached URL lasts only for the process lifetime. Remove th
 startup task for manual-only checks, or replace the service with a proper semver
 parser/updater after release policy, Developer ID signing, secrets and distribution
 infrastructure justify it. No frontend command or automatic installation API is added.
+
+## Amendment (2026-12-25)
+
+The running version may carry a pre-release suffix (`1.0.0-rc.1`); it ranks below the same numeric base, so stable `1.0.0` is offered to release-candidate users. Latest tags remain stable-numeric only, so a newer release candidate is never offered.

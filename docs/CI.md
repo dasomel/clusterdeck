@@ -26,8 +26,8 @@ Release packaging (`scripts/build-app.sh`, ad-hoc signed `.app` and `.dmg`) runs
 
 1. **Version**: `scripts/check-release-version.sh <tag>` requires the tag to be `v` + the `[workspace.package]` version in `Cargo.toml` (the single source, also written into `Info.plist` by `build-app.sh`), with matching `Cargo.lock` entries and a `## [X.Y.Z]` section in `CHANGELOG.md`.
 2. **Tests**: the whole CI `Verify` job (reused via `workflow_call`).
-3. **Draft release**: created only after 1 and 2 pass.
-4. **Build** `aarch64` and `x64`, then `scripts/smoke-app.sh` before upload: checks the `Info.plist` version and that `--dns-responder-selftest` prints its success token. `x64` runs under Rosetta; without it the launch is skipped with a `SKIPPED` log line.
+3. **Draft release**: created only after 1 and 2 pass; a tag containing `-` (e.g. `v1.0.0-rc.1`) is created as a pre-release.
+4. **Build** `aarch64` and `x64`, then `scripts/smoke-app.sh` before upload: checks the `Info.plist` versions (Apple's keys hold the numeric base, e.g. `1.0.0` for `1.0.0-rc.1`; `ClusterDeckVersion` holds the full version) and that `--dns-responder-selftest` prints its success token. `x64` runs under Rosetta; without it the launch is skipped with a `SKIPPED` log line.
 5. **Checksums**: `SHA256SUMS.txt`, computed from the uploaded `.dmg` assets, is added to the draft.
 
 The release stays a draft until it is published manually. Verify a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`.

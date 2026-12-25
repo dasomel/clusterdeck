@@ -82,6 +82,21 @@ fn version_comparator_accepts_only_numeric_triples() {
 }
 
 #[test]
+fn prerelease_current_ranks_below_the_same_stable_version() {
+    for (current, latest, expected) in [
+        ("1.0.0-rc.1", "v1.0.0", true),
+        ("1.0.0-rc.1", "v1.0.1", true),
+        ("1.0.0-rc.1", "v0.10.0", false),
+        ("1.0.0-rc.1", "v1.0.0-rc.2", false),
+        ("1.0.0", "v1.0.0", false),
+        ("1.0.0-", "v1.0.0", false),
+        ("1.0-rc.1", "v1.0.0", false),
+    ] {
+        assert_eq!(is_newer(current, latest), expected, "{current} -> {latest}");
+    }
+}
+
+#[test]
 fn parse_latest_json_normal_draft_prerelease_and_malformed_tags() {
     let normal = release("v0.7.0");
     assert_eq!(

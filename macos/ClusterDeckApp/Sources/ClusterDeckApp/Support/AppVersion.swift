@@ -1,10 +1,11 @@
 import Foundation
 
-/// Version label source: the bundle's CFBundleShortVersionString (set by the packaging script), with the
+/// Version label source: the bundle's ClusterDeckVersion (set by the packaging script; unlike
+/// CFBundleShortVersionString it keeps a pre-release suffix), with the
 /// core's `get_app_info` as the fallback (e.g. `swift run` has no Info.plist).
 enum AppVersion {
     static var bundleVersion: String? {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let v = Bundle.main.object(forInfoDictionaryKey: "ClusterDeckVersion") as? String
         return (v?.isEmpty ?? true) ? nil : v
     }
 
