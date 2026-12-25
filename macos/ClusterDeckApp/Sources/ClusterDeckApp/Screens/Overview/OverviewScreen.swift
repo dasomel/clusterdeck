@@ -49,7 +49,7 @@ struct OverviewScreen: View {
                     }
                     AttentionList(items: model.attention(profiles: profiles.profiles, inventory: inventory.inventory,
                                                          sessions: sessions),
-                                  lastCheckedTime: Format.formatTimeOnly(model.lastChecked),
+                                  lastCheckedTime: OverviewModel.checkedText(model.lastChecked),
                                   onOpenCluster: onOpenCluster, onOpenInfrastructure: { onNavigate(.infrastructure) })
                 }
                 .padding(.horizontal, CD.Space.s6).padding(.vertical, CD.Space.s5)

@@ -71,7 +71,8 @@ enum InfrastructureLogic {
     static func isRunning(_ status: String) -> Bool { status.lowercased() == "running" }
 
     static func lifecycleProvider(_ provider: String) -> LocalRuntimeLifecycleProvider? {
-        LocalRuntimeLifecycleProvider(rawValue: provider.lowercased())
+        // Vagrant is start-only (Doctor / banner), so it gets none of the panel's lifecycle or shell actions.
+        LocalRuntimeLifecycleProvider(rawValue: provider.lowercased()).flatMap { $0 == .vagrant ? nil : $0 }
     }
 
     static func runtimeInfoText(_ host: DiscoveredLocalHost) -> String {

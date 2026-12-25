@@ -95,6 +95,7 @@ struct EndpointsTab: View {
                         ? "Publish cluster endpoints and node aliases through local DNS (may require admin approval)"
                         : "Write cluster endpoints and profile hosts to /etc/hosts (requires admin approval)")
             }
+            .fixedSize(horizontal: true, vertical: false)
         } content: {
             VStack(alignment: .leading, spacing: CD.Space.s2) {
                 if isLocalDns {

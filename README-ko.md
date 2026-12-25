@@ -50,17 +50,35 @@ Kubernetes 연결 확인
 
 ## 스크린샷
 
-**연결된 Profile** — 동기화된 프로필의 SSH/kubeconfig/Kubernetes 상태와, 발견된 클러스터 엔드포인트 및 CA 신뢰 상태:
+`scripts/gen-screenshots.sh`가 가상의 데모 데이터로 렌더링한 이미지이며, 라이트/다크 테마를 따라 표시된다.
 
-![호스트 접속 가능 여부, Kubernetes 동기화 상태, 발견된 클러스터 엔드포인트를 보여주는 연결된 프로필 대시보드](docs/screenshots/main-dashboard.png)
+**클러스터 대시보드** — Connect 성공 후의 연결 단계 표시, 노드 호스트 alias, 발견된 Ingress/APISIX/Gateway 엔드포인트:
 
-**Kubeconfig 관리자(이전 레이아웃)** — kubeconfig 상세 정보, 신뢰된 CA 목록, Colima/Lima/Vagrant용 읽기 전용 Local Runtime 검색. 이 스크린샷은 현재 사이드바 레이아웃 이전의 화면이다. 지금은 신뢰된 CA가 **Kubeconfig** 화면의 탭에, Local Runtime이 **Infrastructure** 화면의 패널에 있다:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+  <img src="docs/screenshots/dashboard-light.png" alt="연결 완료 단계, 노드 호스트 alias, 발견된 엔드포인트 3개를 보여주는 클러스터 대시보드">
+</picture>
 
-![kubeconfig 상세 정보, 신뢰된 CA, local runtime 검색을 보여주는 이전 kubeconfig 관리자 화면](docs/screenshots/settings.png)
+**Connection Doctor** — 연결 구간마다 카드 하나. 아래는 Kubernetes API 구간이 실패하고 해결 동작을 제안하는 상태:
 
-**새 Profile 생성** — 호스트 검색과 opt-in 방식의 bastion / bootstrap / kubeconfig / `/etc/hosts` 설정:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/connection-doctor-dark.png">
+  <img src="docs/screenshots/connection-doctor-light.png" alt="Kubernetes API 구간 실패와 해결 동작 2개를 보여주는 Connection Doctor" width="560">
+</picture>
 
-![호스트 검색과 프로필별 옵션을 보여주는 Create Profile 대화상자](docs/screenshots/create-profile.png)
+**명령 팔레트(⌘K)** — 키보드로 클러스터를 검색하고 동작을 실행:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/command-palette-dark.png">
+  <img src="docs/screenshots/command-palette-light.png" alt="클러스터 대시보드 위에 열린 명령 팔레트">
+</picture>
+
+**Overview** — 클러스터 목록, 로컬 VM 자원, 확인이 필요한 항목:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
+  <img src="docs/screenshots/overview-light.png" alt="클러스터 3개, 인프라 사용량, 확인 필요 항목 1개를 보여주는 Overview 화면">
+</picture>
 
 ## 초기 범위
 

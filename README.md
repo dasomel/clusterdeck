@@ -50,17 +50,35 @@ Kubernetes Connectivity Check
 
 ## Screenshots
 
-**Connected profile** — SSH/kubeconfig/Kubernetes status for a synced profile, plus discovered cluster endpoints with their CA trust status:
+Rendered from fictional demo data by `scripts/gen-screenshots.sh`; the images follow your light or dark theme.
 
-![Connected profile dashboard showing host reachability, Kubernetes sync status, and discovered cluster endpoints](docs/screenshots/main-dashboard.png)
+**Cluster dashboard** — the connection rail after a successful Connect, with node host aliases and discovered Ingress, APISIX and Gateway endpoints:
 
-**Kubeconfig manager (earlier layout)** — kubeconfig details, trusted CAs and the read-only Local Runtime discovery for Colima/Lima/Vagrant. This screenshot predates the current sidebar layout: trusted CAs are now a tab on the **Kubeconfig** screen, and Local Runtime is a panel on the **Infrastructure** screen:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+  <img src="docs/screenshots/dashboard-light.png" alt="Cluster dashboard with a connected rail, node host aliases and three discovered endpoints">
+</picture>
 
-![Earlier kubeconfig manager view showing kubeconfig details, trusted CAs, and local runtime discovery](docs/screenshots/settings.png)
+**Connection Doctor** — one card per hop; here the Kubernetes API hop fails and offers fixes:
 
-**New profile** — host discovery and the opt-in bastion / bootstrap / kubeconfig / `/etc/hosts` settings:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/connection-doctor-dark.png">
+  <img src="docs/screenshots/connection-doctor-light.png" alt="Connection Doctor with a failing Kubernetes API hop and two suggested fixes" width="560">
+</picture>
 
-![Create Profile dialog showing host detection and per-profile options](docs/screenshots/create-profile.png)
+**Command palette (⌘K)** — search clusters and run actions from the keyboard:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/command-palette-dark.png">
+  <img src="docs/screenshots/command-palette-light.png" alt="Command palette open over the cluster dashboard">
+</picture>
+
+**Overview** — the cluster fleet, local VM resources and what needs attention:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
+  <img src="docs/screenshots/overview-light.png" alt="Overview screen listing three clusters, infrastructure usage and one item needing attention">
+</picture>
 
 ## Initial Scope
 

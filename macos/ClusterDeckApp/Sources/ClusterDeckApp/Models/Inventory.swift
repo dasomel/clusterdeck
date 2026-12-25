@@ -1,6 +1,7 @@
 import Foundation
 
-enum LocalRuntimeLifecycleProvider: String, Codable, Sendable, Hashable { case colima, lima }
+/// The core supports only start for `vagrant` (instance name = the profile's canonical project directory).
+enum LocalRuntimeLifecycleProvider: String, Codable, Sendable, Hashable { case colima, lima, vagrant }
 
 enum LocalRuntimeDeleteProvider: String, Codable, Sendable, Hashable { case colima, lima, vagrant }
 
