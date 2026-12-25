@@ -57,7 +57,9 @@ def app_info(app):
     binary = Path(app) / "Contents" / "MacOS" / exe
     linked = sh("otool", "-L", str(binary)).splitlines()[1:]
     return {
-        "version": sh("/usr/libexec/PlistBuddy", "-c", "Print :CFBundleShortVersionString", str(plist)),
+        # ClusterDeckVersion carries the full (pre-release) version; Apple's keys hold the numeric base.
+        "version": sh("/usr/libexec/PlistBuddy", "-c", "Print :ClusterDeckVersion", str(plist), check=False)
+        or sh("/usr/libexec/PlistBuddy", "-c", "Print :CFBundleShortVersionString", str(plist)),
         "bundle_mb": round(int(sh("du", "-sk", str(app)).split()[0]) / 1024, 1),
         "executable_mb": round(binary.stat().st_size / 1048576, 2),
         "executable_sha256": sha256(binary)[:16],

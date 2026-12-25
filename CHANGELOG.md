@@ -27,7 +27,7 @@ Release candidate for 1.0.0. Requires macOS 14 or later.
 
 ### Fixed
 
-- Connect fails fast on stopped or unresponsive VMs and stale endpoints instead of hanging
+- Connect fails fast on stopped or unresponsive VMs and stale endpoints instead of hanging (about 30 seconds against a stopped VM, down from about 100); CA discovery is skipped when there is nothing to map
 - The local DNS responder is recovered at startup before resolver files are cleaned up
 - Detection is time-bounded, and the control plane is chosen by where a kubeconfig is actually found
 - Re-detecting a stopped Vagrant VM in the editor keeps the saved address and key instead of clearing them
