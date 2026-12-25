@@ -10,6 +10,9 @@ APP_NAME="ClusterDeck"
 APP="$DIST/$APP_NAME.app"
 VERSION="$(awk '/^\[workspace.package\]/{f=1;next} f&&/^version *=/{gsub(/"/,"",$3);print $3;exit}' "$ROOT/Cargo.toml")"
 [[ -n "$VERSION" ]] || { echo "could not read workspace version" >&2; exit 1; }
+# Apple's bundle version keys take only numbers, so a pre-release suffix is dropped there;
+# ClusterDeckVersion (shown in the UI) and the DMG name keep the full version.
+PLIST_VERSION="${VERSION%%-*}"
 
 if [[ "$(uname -m)" == "arm64" ]]; then TARGET="aarch64-apple-darwin"; else TARGET="x86_64-apple-darwin"; fi
 DMG=1
@@ -55,8 +58,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>ClusterDeck</string>
   <key>CFBundleDisplayName</key><string>ClusterDeck</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>CFBundleShortVersionString</key><string>${PLIST_VERSION}</string>
+  <key>CFBundleVersion</key><string>${PLIST_VERSION}</string>
+  <key>ClusterDeckVersion</key><string>${VERSION}</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

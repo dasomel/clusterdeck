@@ -6,6 +6,34 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-25
+
+Release candidate for 1.0.0. Requires macOS 14 or later.
+
+### Added
+
+- Connect from the menu bar or Overview in one click, with the result and retry shown in place; profiles that need a password or bootstrap open the main window
+- Live Connect progress with an Activity log, and a read-only Connection Doctor that checks VM, SSH, kubeconfig, API and DNS and offers one-click fixes
+- A dismissible notice when Connect finds and repairs a recreated VM or cluster
+- `⌘K` command palette, and a menu bar view with cluster health, quick actions and "Connect all failing"
+- Start a stopped Vagrant VM from a profile bound to its project (runs `vagrant up` after confirmation; can take several minutes)
+- Vagrant profiles re-resolve their SSH endpoint on Connect, and Lima VMs are checked for Kubernetes during detection
+
+### Changed
+
+- Colors adjusted to meet WCAG AA contrast (light-mode accent and warning are visibly different), with hover states, focus rings, glyphs alongside status colors, VoiceOver labels and Reduce Motion support
+- `⌘R` refreshes only the visible section; `⌘N` creates a cluster from the File menu on Clusters
+- Downgrade note: builds without Vagrant support hide `provider: vagrant` profiles; the data is kept in `profiles.yaml` ([COMPATIBILITY §2.3](docs/COMPATIBILITY.md#23-vagrant-sourced-profiles))
+
+### Fixed
+
+- Connect fails fast on stopped or unresponsive VMs and stale endpoints instead of hanging
+- The local DNS responder is recovered at startup before resolver files are cleaned up
+- Detection is time-bounded, and the control plane is chosen by where a kubeconfig is actually found
+- Re-detecting a stopped Vagrant VM in the editor keeps the saved address and key instead of clearing them
+- Reading a Vagrantfile in a protected folder no longer freezes the app while macOS asks for folder access
+- README screenshots are rendered from demo data (`scripts/gen-screenshots.sh`)
+
 ## [0.10.0] - 2026-12-22
 
 ### Changed

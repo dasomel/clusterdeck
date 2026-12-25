@@ -75,9 +75,11 @@ jobs:
         run: |
           id=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
             --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" | head -n 1)
+          prerelease=false
+          [[ "$TAG" == *-* ]] && prerelease=true
           [ -n "$id" ] || id=$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
             -f tag_name="$TAG" -f name="ClusterDeck $TAG" -f body="$BODY" \
-            -F draft=true -F prerelease=false --jq .id)
+            -F draft=true -F prerelease="$prerelease" --jq .id)
           echo "release_id=$id" >> "$GITHUB_OUTPUT"
 
   build:

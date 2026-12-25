@@ -79,7 +79,7 @@ ClusterDeck의 모든 런타임 상태 파일은 오직 `~/.clusterdeck/` 아래
 
 ## 3. 코드 서명 및 배포 정책 (Code Signing & Distribution Policy)
 
-### 3.1 현재 상태 (0.10.0)
+### 3.1 현재 상태 (1.0.0-rc.1)
 - ClusterDeck은 현재 **ad-hoc 코드 서명**(`scripts/build-app.sh`의 `codesign --sign -`)으로 빌드됩니다.
 - 현재 Apple Developer ID 인증서 없이 오픈 소스로 배포되므로:
   1. 다운로드한 앱의 최초 실행은 macOS Gatekeeper가 차단합니다("확인되지 않은 개발자"). [3.2](#32-최초-실행-gatekeeper)를 참조합니다.

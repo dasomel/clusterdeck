@@ -28,9 +28,15 @@ fn numeric_version(value: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(version)
 }
 
+/// `current` may carry a pre-release suffix ("1.0.0-rc.1"), which ranks below the same numeric
+/// base; `latest` must be a stable numeric triple (D1).
 fn is_newer(current: &str, latest: &str) -> bool {
-    match (numeric_version(current), numeric_version(latest)) {
-        (Some(current), Some(latest)) => latest > current,
+    let (base, prerelease) = match current.split_once('-') {
+        Some((base, suffix)) => (base, !suffix.is_empty()),
+        None => (current, false),
+    };
+    match (numeric_version(base), numeric_version(latest)) {
+        (Some(base), Some(latest)) => latest > base || (prerelease && latest == base),
         _ => false,
     }
 }

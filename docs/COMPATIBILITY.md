@@ -79,7 +79,7 @@ ClusterDeck designs state to be backward-tolerable, but downgrades below schema 
 
 ## 3. Code Signing & Gatekeeper Policy
 
-### 3.1 Current Status (0.10.0)
+### 3.1 Current Status (1.0.0-rc.1)
 - ClusterDeck is currently built with **ad-hoc code signing** (`codesign --sign -` in `scripts/build-app.sh`).
 - Because ClusterDeck is distributed as an open-source tool without an active Apple Developer ID certificate:
   1. macOS Gatekeeper blocks the first launch of a downloaded copy ("unidentified developer"); see [3.2](#32-first-launch-gatekeeper).
