@@ -2,13 +2,17 @@
 //! a profile's cluster. Fixes are hints naming existing commands; nothing here applies one. No
 //! detail ever carries a password, key, token or kubeconfig content (D3).
 
-use std::path::Path;
+use std::net::Ipv4Addr;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::services::config::{AuthMode, HostMapping, Profile};
+use crate::services::inventory::identity::is_loopback_address;
 use crate::services::kubeconfig;
 use crate::services::local_dns::manager::{self, ManagerEnv};
 use crate::services::local_runtime::{self, EndpointRefresh};
@@ -27,6 +31,7 @@ const VM_TIMEOUT: Duration = Duration::from_secs(15);
 const SSH_TIMEOUT: Duration = Duration::from_secs(29);
 const API_TIMEOUT: Duration = Duration::from_secs(29);
 const DNS_TIMEOUT: Duration = Duration::from_secs(10);
+const VAGRANT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Per kubectl/curl process, so a hung kubectl still leaves time for the curl fallback.
 const API_CLIENT_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -182,19 +187,15 @@ pub async fn diagnose(deps: &DoctorDeps<'_>, profile: &Profile) -> DoctorReport 
 }
 
 async fn check_vm(deps: &DoctorDeps<'_>, profile: &Profile) -> DoctorHop {
-    use HopStatus::{Fail, Ok, Skipped, Warn};
+    use HopStatus::{Fail, Ok, Warn};
     let name = HopName::Vm;
     let Some(source) = &profile.local_runtime else {
-        return hop(name, Skipped, "Not a local VM profile");
+        return check_unbound_vagrant(deps, profile).await;
     };
     // Only this copy is refreshed; the stored profile is never rewritten.
     let mut fresh = profile.clone();
     let outcome = if source.provider == LocalRuntimeProvider::Vagrant {
-        let dir = Path::new(&source.instance);
-        if !validate::is_safe_vagrant_project_dir(&source.instance)
-            || !dir.join("Vagrantfile").is_file()
-            || !dir.join(".vagrant/machines").is_dir()
-        {
+        if !local_runtime::is_gated_vagrant_project(&source.instance) {
             return hop(name, Warn, "Cannot check the Vagrant project")
                 .detail(source.instance.clone());
         }
@@ -207,15 +208,9 @@ async fn check_vm(deps: &DoctorDeps<'_>, profile: &Profile) -> DoctorHop {
         local_runtime::apply_instance_endpoint(&mut fresh, source, entry)
     };
     match outcome {
-        EndpointRefresh::NotRunning(message) => {
-            let down = hop(name, Fail, "VM is not running").detail(message);
-            // Lifecycle commands cannot start Vagrant machines.
-            if source.provider == LocalRuntimeProvider::Vagrant {
-                down
-            } else {
-                down.fix(FixAction::StartVm)
-            }
-        }
+        EndpointRefresh::NotRunning(message) => hop(name, Fail, "VM is not running")
+            .detail(message)
+            .fix(FixAction::StartVm),
         EndpointRefresh::Updated | EndpointRefresh::Unchanged => {
             let changes: Vec<String> = profile
                 .hosts
@@ -238,6 +233,81 @@ async fn check_vm(deps: &DoctorDeps<'_>, profile: &Profile) -> DoctorHop {
                 .fix(FixAction::Connect)
         }
     }
+}
+
+/// A new, empty, owner-only directory, removed on drop. It pins `VAGRANT_CWD` so that no
+/// Vagrantfile from the app's working directory is picked up.
+struct EmptyDir(PathBuf);
+
+impl EmptyDir {
+    fn create() -> Option<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "clusterdeck-vagrant-cwd-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // `create` fails on an existing path, so a planted directory is never used.
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+        Some(Self(dir))
+    }
+}
+
+impl Drop for EmptyDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// A profile without a runtime binding may still point at a stopped Vagrant machine. Only the
+/// `global-status` cache and the project's files are read (no Vagrantfile evaluation). A warning,
+/// not a failure: the address match is a heuristic, so SSH and API are still checked.
+async fn check_unbound_vagrant(deps: &DoctorDeps<'_>, profile: &Profile) -> DoctorHop {
+    let skipped = || hop(HopName::Vm, HopStatus::Skipped, "Not a local VM profile");
+    // Vagrant private networks are RFC1918; no other profile is worth a `vagrant` process.
+    let private = |address: &str| address.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_private());
+    if !profile.hosts.iter().any(|h| private(&h.address)) {
+        return skipped();
+    }
+    let Some(cwd) = EmptyDir::create() else {
+        return skipped();
+    };
+    let env = [("VAGRANT_CWD".to_string(), cwd.0.display().to_string())];
+    let args = ["global-status".to_string()];
+    let limits = CommandLimits {
+        timeout: VAGRANT_STATUS_TIMEOUT,
+        ..CommandLimits::default()
+    };
+    let run = deps
+        .runner
+        .run_bounded_with_env("vagrant", &args, &env, limits);
+    let Result::Ok(Result::Ok(output)) = tokio::time::timeout(VAGRANT_STATUS_TIMEOUT, run).await
+    else {
+        return skipped();
+    };
+    if !output.success {
+        return skipped();
+    }
+    let matching: Vec<_> = local_runtime::parse_vagrant_global_status(&output.stdout)
+        .into_iter()
+        .filter(|e| {
+            let (ip, _) = local_runtime::find_static_vagrant_info(Path::new(&e.directory), &e.name);
+            ip.filter(|ip| !is_loopback_address(ip))
+                .is_some_and(|ip| profile.hosts.iter().any(|h| h.address == ip))
+        })
+        .collect();
+    // Several projects can reuse one address: a running one answers for it.
+    let running = |state: &str| state.eq_ignore_ascii_case("running");
+    let Some(machine) = matching.first() else {
+        return skipped();
+    };
+    if matching.iter().any(|e| running(&e.state)) {
+        return skipped();
+    }
+    let machine = local_runtime::vagrant_instance_name(&machine.directory, &machine.name);
+    let summary = format!("Vagrant machine {machine} is not running");
+    hop(HopName::Vm, HopStatus::Warn, summary)
+        .detail("Re-detect this cluster in the editor to bind it to the Vagrant project")
 }
 
 /// Why `ssh <alias>` would not work as generated, or `None`.

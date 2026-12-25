@@ -866,12 +866,43 @@ pub async fn connect_profile(
     password: Option<String>,
 ) -> Result<ConnectionResult, String> {
     let paths = ClusterDeckPaths::resolve()?;
-    let runner = SystemRunner;
+    let home_ssh_config = std::env::var("HOME")
+        .map(|home| PathBuf::from(home).join(".ssh").join("config"))
+        .map_err(|e| format!("HOME environment variable not set: {e}"));
+    let deps = ConnectDeps {
+        runner: &SystemRunner,
+        paths: &paths,
+        home_ssh_config,
+        hosts_path: Path::new(crate::services::hosts_file::HOSTS_FILE_PATH),
+    };
+    connect_profile_with_deps(&deps, profile_id, bootstrap_password, password).await
+}
+
+/// Everything Connect touches outside its arguments, so it can run against temp files.
+struct ConnectDeps<'a> {
+    runner: &'a dyn CommandRunner,
+    paths: &'a ClusterDeckPaths,
+    home_ssh_config: Result<PathBuf, String>,
+    hosts_path: &'a Path,
+}
+
+/// Bootstrap shares the host's SSH stage budget, but never gets less than this: auth retries on a
+/// live host must not starve the key deployment.
+const BOOTSTRAP_MIN_BUDGET: Duration = Duration::from_secs(15);
+
+async fn connect_profile_with_deps(
+    deps: &ConnectDeps<'_>,
+    profile_id: String,
+    bootstrap_password: Option<String>,
+    password: Option<String>,
+) -> Result<ConnectionResult, String> {
+    let runner = deps.runner;
+    let paths = deps.paths;
     let op = progress::begin(&profile_id);
     op.emit(Step::Resolve, State::Running, "Resolving endpoints…");
     // Read before the refresh persists a moved endpoint, so the move can be reported.
-    let stored = store::get_profile(&paths, &profile_id).ok();
-    let loaded = load_profile_or_mark_down(&runner, &paths, &profile_id).await;
+    let stored = store::get_profile(paths, &profile_id).ok();
+    let loaded = load_profile_or_mark_down(runner, paths, &profile_id).await;
     emit_resolved(&op, &loaded);
     let profile = loaded?;
     let mut healed = Vec::new();
@@ -893,8 +924,9 @@ pub async fn connect_profile(
             State::Running,
             format!("SSH to {}…", host_label(host)),
         );
+        let deadline = tokio::time::Instant::now() + ssh::stage_budget(profile.bastion.as_ref());
         let mut probe = ssh::probe_with_retry(
-            &runner,
+            runner,
             host,
             profile.bastion.as_ref(),
             profile.bootstrap.retries,
@@ -906,22 +938,39 @@ pub async fn connect_profile(
         // The bootstrap-to-key flow only applies to key-auth hosts: it deploys a public key via
         // a one-time password, which makes no sense for a host permanently configured for
         // password auth (it already has a working, ongoing auth method).
-        if !probe.reachable && profile.bootstrap.enabled && host.auth == AuthMode::Key {
+        if !probe.reachable
+            && profile.bootstrap.enabled
+            && host.auth == AuthMode::Key
+            && !ssh::is_no_answer_error(&probe.detail)
+        {
             if let Some(bpwd) = bootstrap_password.as_ref() {
                 op.emit(
                     Step::Ssh,
                     State::Running,
                     format!("Bootstrapping SSH key on {}…", host_label(host)),
                 );
-                let boot_res = ssh::bootstrap_host(
-                    &runner,
+                let budget = deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .max(BOOTSTRAP_MIN_BUDGET);
+                let bootstrap = ssh::bootstrap_host(
+                    runner,
                     host,
                     profile.bastion.as_ref(),
                     bpwd,
                     profile.bootstrap.retries,
                     Duration::from_secs(profile.bootstrap.retry_delay_secs),
-                )
-                .await;
+                );
+                let boot_res = tokio::time::timeout(budget, bootstrap)
+                    .await
+                    .unwrap_or_else(|_| BootstrapResult {
+                        host: host.name.clone(),
+                        key_deployed: false,
+                        verified: false,
+                        detail: format!(
+                            "timed out after {}s; the key may already be deployed; Connect again",
+                            budget.as_secs()
+                        ),
+                    });
 
                 if boot_res.verified {
                     probe.reachable = true;
@@ -957,21 +1006,18 @@ pub async fn connect_profile(
     let mut errors = Vec::new();
 
     let mut aliases_written = false;
-    match ssh_config::write_profile_config(&paths, &profile) {
-        Ok(_) => match std::env::var("HOME") {
-            Ok(home) => {
-                let home_ssh_config = PathBuf::from(home).join(".ssh").join("config");
-                match ssh_config::ensure_ssh_include(&home_ssh_config, &paths) {
-                    Ok(_) => {
-                        aliases_written = true;
-                    }
-                    Err(e) => {
-                        errors.push(format!("alias include generation failed: {e}"));
-                    }
+    match ssh_config::write_profile_config(paths, &profile) {
+        Ok(_) => match &deps.home_ssh_config {
+            Ok(home_ssh_config) => match ssh_config::ensure_ssh_include(home_ssh_config, paths) {
+                Ok(_) => {
+                    aliases_written = true;
                 }
-            }
+                Err(e) => {
+                    errors.push(format!("alias include generation failed: {e}"));
+                }
+            },
             Err(e) => {
-                errors.push(format!("HOME environment variable not set: {e}"));
+                errors.push(e.clone());
             }
         },
         Err(e) => {
@@ -1002,7 +1048,7 @@ pub async fn connect_profile(
         let stored_path = paths.kubeconfig_file(&profile_id);
         let before = recreate::cluster_identity(&stored_path);
         let (fetched, fetch_retrusted) = recreate::track_host_keys(
-            crate::services::kubeconfig::fetch_and_store(&runner, &paths, &profile, pwd),
+            crate::services::kubeconfig::fetch_and_store(runner, paths, &profile, pwd),
         )
         .await;
         emit_fetched(&op, &fetched);
@@ -1050,7 +1096,7 @@ pub async fn connect_profile(
         op.emit(Step::Verify, State::Running, "Verifying cluster access…");
     }
     let (mut verification, verify_err) = if kubeconfig_exists {
-        verify::verify_cluster_detailed(&runner, &kubeconfig_path, &target_context).await
+        verify::verify_cluster_detailed(runner, &kubeconfig_path, &target_context).await
     } else {
         (
             VerificationResult {
@@ -1076,101 +1122,117 @@ pub async fn connect_profile(
 
     verification.kubeconfig = kubeconfig_exists;
 
-    // Discover endpoints (Ingress, APISIX, Istio, Gateway API, Services)
     let mut endpoints = Vec::new();
-    let mut discovery_res: Result<crate::services::k8s_endpoints::DiscoveryResult, String> =
-        Err("kubernetes verification failed or kubeconfig missing".to_string());
-    if verification.kubernetes && kubeconfig_exists {
-        let default_ip = profile.hosts.first().map(|h| h.address.as_str());
-        match crate::services::k8s_endpoints::discover_cluster_endpoints_detailed(
-            &runner,
-            &kubeconfig_path,
-            default_ip,
-            profile.gateway_address.as_deref(),
+    // W5a-D3: when nothing answers on any host and the cluster does not verify either, discovery
+    // and name mapping would only wait for timeouts. An auth failure is an answer, and a verified
+    // kubeconfig is usable without SSH, so both keep them.
+    // Reason: fail fast on a dead VM. Cost: hosts/DNS records are not rewritten from this attempt
+    // (the last known ones stay). Escape hatch: the next Connect that gets an answer.
+    let nothing_answers = !verification.kubernetes
+        && !host_stage_results.is_empty()
+        && host_stage_results
+            .iter()
+            .all(|h| !h.reachable && ssh::is_no_answer_error(&h.detail));
+    if nothing_answers {
+        if profile.host_mapping != crate::services::config::HostMapping::Off {
+            op.emit(Step::Dns, State::Warn, "skipped: no reachable host");
+        }
+    } else {
+        // Discover endpoints (Ingress, APISIX, Istio, Gateway API, Services)
+        let mut discovery_res: Result<crate::services::k8s_endpoints::DiscoveryResult, String> =
+            Err("kubernetes verification failed or kubeconfig missing".to_string());
+        if verification.kubernetes && kubeconfig_exists {
+            let default_ip = profile.hosts.first().map(|h| h.address.as_str());
+            match crate::services::k8s_endpoints::discover_cluster_endpoints_detailed(
+                runner,
+                &kubeconfig_path,
+                default_ip,
+                profile.gateway_address.as_deref(),
+            )
+            .await
+            {
+                Ok(discovered) => {
+                    endpoints = discovered.endpoints.clone();
+                    discovery_res = Ok(discovered);
+                }
+                Err(e) => {
+                    op.emit(
+                        Step::Verify,
+                        State::Warn,
+                        format!("endpoint discovery warning: {e}"),
+                    );
+                    errors.push(format!("endpoint discovery warning: {e}"));
+                    discovery_res = Err(e);
+                }
+            }
+        } else if profile.kubeconfig.is_none() {
+            discovery_res = Ok(crate::services::k8s_endpoints::DiscoveryResult {
+                endpoints: Vec::new(),
+                succeeded_kinds: Vec::new(),
+                failed_kinds: Vec::new(),
+                errors_by_kind: Vec::new(),
+            });
+        }
+
+        let current_profile = store::load_profiles(paths)
+            .ok()
+            .and_then(|ps| ps.into_iter().find(|p| p.id == profile_id))
+            .unwrap_or_else(|| profile.clone());
+
+        let maps_names = current_profile.host_mapping != crate::services::config::HostMapping::Off;
+        if maps_names {
+            op.emit(Step::Dns, State::Running, "Updating local name resolution…");
+        }
+        let errors_before_dns = errors.len();
+
+        if let Err(e) = write_connect_hosts_block(
+            runner,
+            paths,
+            deps.hosts_path,
+            &current_profile,
+            &discovery_res,
         )
         .await
         {
-            Ok(discovered) => {
-                endpoints = discovered.endpoints.clone();
-                discovery_res = Ok(discovered);
+            errors.push(e);
+        }
+
+        cache_off_mode_connect_endpoints(paths, &current_profile, &discovery_res).await;
+
+        match crate::commands::local_dns::SystemDns::resolve() {
+            Ok(dns) => {
+                let discovery = discovery_res.as_ref().map_err(|e| e.as_str());
+                crate::commands::local_dns::refresh_local_dns_on_connect_detailed(
+                    paths,
+                    &dns.env(),
+                    &profile_id,
+                    discovery,
+                    &mut errors,
+                )
+                .await;
             }
             Err(e) => {
-                op.emit(
-                    Step::Verify,
-                    State::Warn,
-                    format!("endpoint discovery warning: {e}"),
-                );
-                errors.push(format!("endpoint discovery warning: {e}"));
-                discovery_res = Err(e);
+                if current_profile.host_mapping == crate::services::config::HostMapping::LocalDns {
+                    errors.push(format!("local DNS resolution failed: {e}"));
+                }
             }
         }
-    } else if profile.kubeconfig.is_none() {
-        discovery_res = Ok(crate::services::k8s_endpoints::DiscoveryResult {
-            endpoints: Vec::new(),
-            succeeded_kinds: Vec::new(),
-            failed_kinds: Vec::new(),
-            errors_by_kind: Vec::new(),
-        });
-    }
 
-    let current_profile = store::load_profiles(&paths)
-        .ok()
-        .and_then(|ps| ps.into_iter().find(|p| p.id == profile_id))
-        .unwrap_or_else(|| profile.clone());
-
-    let maps_names = current_profile.host_mapping != crate::services::config::HostMapping::Off;
-    if maps_names {
-        op.emit(Step::Dns, State::Running, "Updating local name resolution…");
-    }
-    let errors_before_dns = errors.len();
-
-    if let Err(e) = write_connect_hosts_block(
-        &runner,
-        &paths,
-        Path::new(crate::services::hosts_file::HOSTS_FILE_PATH),
-        &current_profile,
-        &discovery_res,
-    )
-    .await
-    {
-        errors.push(e);
-    }
-
-    cache_off_mode_connect_endpoints(&paths, &current_profile, &discovery_res).await;
-
-    match crate::commands::local_dns::SystemDns::resolve() {
-        Ok(dns) => {
-            let discovery = discovery_res.as_ref().map_err(|e| e.as_str());
-            crate::commands::local_dns::refresh_local_dns_on_connect_detailed(
-                &paths,
-                &dns.env(),
-                &profile_id,
-                discovery,
-                &mut errors,
-            )
-            .await;
-        }
-        Err(e) => {
-            if current_profile.host_mapping == crate::services::config::HostMapping::LocalDns {
-                errors.push(format!("local DNS resolution failed: {e}"));
+        if maps_names {
+            let dns_errors = &errors[errors_before_dns..];
+            if dns_errors.is_empty() {
+                op.emit(Step::Dns, State::Ok, "Name resolution updated");
             }
-        }
-    }
-
-    if maps_names {
-        let dns_errors = &errors[errors_before_dns..];
-        if dns_errors.is_empty() {
-            op.emit(Step::Dns, State::Ok, "Name resolution updated");
-        }
-        for e in dns_errors {
-            op.emit(Step::Dns, State::Warn, e.clone());
+            for e in dns_errors {
+                op.emit(Step::Dns, State::Warn, e.clone());
+            }
         }
     }
 
     // If this profile was previously merged into ~/.kube/config, auto-sync fresh credentials
     if verification.kubernetes && kubeconfig_exists {
         if let Some(e) =
-            auto_merge_if_present(&runner, &paths, &profile, CurrentContext::Select).await
+            auto_merge_if_present(runner, paths, &profile, CurrentContext::Select).await
         {
             errors.push(e);
         }
@@ -1183,7 +1245,7 @@ pub async fn connect_profile(
         });
     }
 
-    settle_connect_status(&paths, &profile, pwd, any_host_reachable, &mut verification);
+    settle_connect_status(paths, &profile, pwd, any_host_reachable, &mut verification);
 
     Ok(ConnectionResult {
         hosts: host_stage_results,
@@ -3345,6 +3407,158 @@ mod tests {
         .unwrap();
         profile.hosts[0].auth = AuthMode::Password;
         profile
+    }
+
+    /// A dead host: every ssh takes ConnectTimeout and fails, or never returns.
+    struct DeadHostRunner {
+        hang: bool,
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl CommandRunner for DeadHostRunner {
+        async fn run(&self, bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+            self.calls.lock().unwrap().push(bin.to_string());
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(CommandOutput {
+                stdout: String::new(),
+                stderr: "ssh: connect to host 192.0.2.10 port 22: Operation timed out".into(),
+                success: false,
+            })
+        }
+    }
+
+    async fn connect_dead_host(id: &str, hang: bool) {
+        let paths = temp_paths(id);
+        let mut profile = runtime_profile();
+        profile.id = id.into();
+        profile.local_runtime = None;
+        profile.host_mapping = crate::services::config::HostMapping::Hosts;
+        profile.bootstrap.enabled = true;
+        profile.bootstrap.retries = 10;
+        profile.kubeconfig = Some(crate::services::config::KubeconfigSource {
+            control_plane: profile.hosts[0].name.clone(),
+            remote_path: "/etc/kubernetes/admin.conf".into(),
+            local_path: String::new(),
+            context: "c".into(),
+        });
+        store::upsert_profile(&paths, profile).unwrap();
+        let hosts_path = paths.base.join("hosts");
+        std::fs::write(&hosts_path, "127.0.0.1 localhost\n").unwrap();
+        let runner = DeadHostRunner {
+            hang,
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps = ConnectDeps {
+            runner: &runner,
+            paths: &paths,
+            home_ssh_config: Ok(paths.base.join("ssh_config")),
+            hosts_path: &hosts_path,
+        };
+
+        let start = tokio::time::Instant::now();
+        let result = connect_profile_with_deps(&deps, id.into(), Some("pw".into()), None)
+            .await
+            .unwrap();
+
+        let elapsed = start.elapsed();
+        assert!(elapsed <= Duration::from_secs(35), "{elapsed:?}");
+        assert!(!result.hosts[0].reachable);
+        // Only the SSH probe ran: no bootstrap, fetch, verify, discovery or hosts write.
+        let calls = runner.calls.lock().unwrap().clone();
+        assert!(calls.iter().all(|bin| bin == "ssh"), "{calls:?}");
+        assert!(calls.len() <= 2, "{calls:?}");
+        assert_eq!(
+            std::fs::read_to_string(&hosts_path).unwrap(),
+            "127.0.0.1 localhost\n"
+        );
+        let events = progress::snapshot(id, 0).events;
+        let dns: Vec<_> = events.iter().filter(|e| e.step == Step::Dns).collect();
+        assert_eq!(dns.len(), 1, "{dns:?}");
+        assert_eq!(dns[0].message, "skipped: no reachable host");
+        std::fs::remove_dir_all(&paths.base).ok();
+    }
+
+    /// SSH rejects the login while the API server answers from the stored kubeconfig.
+    struct AuthFailureRunner {
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl CommandRunner for AuthFailureRunner {
+        async fn run(&self, bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+            self.calls.lock().unwrap().push(bin.to_string());
+            Ok(match bin {
+                "ssh" => CommandOutput {
+                    stdout: String::new(),
+                    stderr: "u@192.0.2.10: Permission denied (publickey).".into(),
+                    success: false,
+                },
+                _ => CommandOutput {
+                    stdout: r#"{"items":[{"status":{"nodeInfo":{"kubeletVersion":"v1.0.0"}}}]}"#
+                        .into(),
+                    stderr: String::new(),
+                    success: true,
+                },
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_with_an_auth_failure_and_a_verified_cluster_keeps_name_mapping() {
+        let id = "auth-failure-verified";
+        let paths = temp_paths(id);
+        let mut profile = runtime_profile();
+        profile.id = id.into();
+        profile.local_runtime = None;
+        // Hosts mode: the local-DNS refresh returns before touching the system.
+        profile.host_mapping = crate::services::config::HostMapping::Hosts;
+        profile.bootstrap.enabled = false;
+        profile.bootstrap.retries = 1;
+        // Kubeconfig-only verification: the stored file is usable without an SSH fetch.
+        profile.kubeconfig = None;
+        store::upsert_profile(&paths, profile).unwrap();
+        std::fs::create_dir_all(paths.kubeconfig_file(id).parent().unwrap()).unwrap();
+        std::fs::write(paths.kubeconfig_file(id), "clusters: []\n").unwrap();
+        let hosts_path = paths.base.join("hosts");
+        std::fs::write(&hosts_path, "127.0.0.1 localhost\n").unwrap();
+        let runner = AuthFailureRunner {
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps = ConnectDeps {
+            runner: &runner,
+            paths: &paths,
+            home_ssh_config: Ok(paths.base.join("ssh_config")),
+            hosts_path: &hosts_path,
+        };
+
+        let result = connect_profile_with_deps(&deps, id.into(), None, None)
+            .await
+            .unwrap();
+
+        assert!(!result.hosts[0].reachable);
+        assert!(result.verification.kubernetes, "{:?}", result.errors);
+        // The privileged hosts write was attempted through the runner.
+        let calls = runner.calls.lock().unwrap().clone();
+        assert!(calls.iter().any(|bin| bin == "osascript"), "{calls:?}");
+        let events = progress::snapshot(id, 0).events;
+        assert!(events
+            .iter()
+            .filter(|e| e.step == Step::Dns)
+            .all(|e| e.message != "skipped: no reachable host"));
+        assert!(events
+            .iter()
+            .any(|e| e.step == Step::Dns && e.state == State::Ok));
+        std::fs::remove_dir_all(&paths.base).ok();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connect_on_a_dead_host_is_bounded_and_skips_discovery_and_dns() {
+        connect_dead_host("dead-host-timeout", false).await;
+        connect_dead_host("dead-host-hung", true).await;
     }
 
     #[test]

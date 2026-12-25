@@ -13,6 +13,8 @@ use crate::services::tunnel::SystemPortProbe;
 struct Fake {
     outputs: Vec<(&'static str, bool, String, String)>,
     calls: Mutex<Vec<String>>,
+    /// `VAGRANT_CWD` of each env call, and whether it was an empty directory at that moment.
+    cwds: Mutex<Vec<(String, bool)>>,
 }
 
 impl Fake {
@@ -29,6 +31,19 @@ impl Fake {
 
 #[async_trait]
 impl CommandRunner for Fake {
+    async fn run_with_env(
+        &self,
+        bin: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<CommandOutput, String> {
+        for (_, dir) in env.iter().filter(|(k, _)| k == "VAGRANT_CWD") {
+            let empty = std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none());
+            self.cwds.lock().unwrap().push((dir.clone(), empty));
+        }
+        self.run(bin, args).await
+    }
+
     async fn run(&self, bin: &str, args: &[String]) -> Result<CommandOutput, String> {
         self.calls.lock().unwrap().push(bin.to_string());
         // `colima ssh-config` is told apart from `colima list`.
@@ -579,4 +594,81 @@ async fn bounded_runner_forwards_env() {
         .await
         .unwrap();
     assert_eq!(limited.stdout, "v");
+}
+
+#[tokio::test]
+async fn vm_hop_hints_at_a_stopped_vagrant_machine_for_an_unbound_profile() {
+    let env = Env::new("unbound-vagrant");
+    let project = env.root.join("kube");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("Vagrantfile"),
+        "Vagrant.configure(\"2\") do |config|\n  config.vm.define \"cp\" do |cp|\n    \
+         cp.vm.network \"private_network\", ip: \"10.0.0.10\"\n  end\nend\n",
+    )
+    .unwrap();
+    let status = |state: &str| {
+        let table = format!(
+            "id name provider state directory\n----\nabc1234 cp virtualbox {state} {}\n",
+            project.display()
+        );
+        Fake::default().on("vagrant", true, &table, "")
+    };
+
+    let mut local = profile();
+    local.hosts[0].address = "10.0.0.10".into();
+
+    let stopped = status("poweroff");
+    let down = check_vm(&env.deps(&stopped), &local).await;
+    assert_eq!(down.status, HopStatus::Warn);
+    assert_eq!(down.summary, "Vagrant machine kube/cp is not running");
+    assert!(down.detail.unwrap().contains("Re-detect this cluster"));
+    assert!(down.fixes.is_empty());
+
+    let up = status("running");
+    let running = check_vm(&env.deps(&up), &local).await;
+    assert_eq!(running.status, HopStatus::Skipped);
+
+    let mut elsewhere = profile();
+    elsewhere.hosts[0].address = "10.0.0.99".into();
+    let unmatched = check_vm(&env.deps(&stopped), &elsewhere).await;
+    assert_eq!(unmatched.status, HopStatus::Skipped);
+
+    let cwds = stopped.cwds.lock().unwrap().clone();
+    assert!(
+        !cwds.is_empty() && cwds.iter().all(|(_, empty)| *empty),
+        "{cwds:?}"
+    );
+
+    // No RFC1918 host: `vagrant` is not run at all.
+    let unused = status("poweroff");
+    let public = check_vm(&env.deps(&unused), &profile()).await;
+    assert_eq!(public.status, HopStatus::Skipped);
+    assert!(!unused.called("vagrant"));
+}
+
+#[tokio::test]
+async fn vm_hop_offers_start_vm_for_a_stopped_vagrant_profile() {
+    let env = Env::new("vagrant-down");
+    let project = env.root.join("kube");
+    std::fs::create_dir_all(project.join(".vagrant/machines")).unwrap();
+    std::fs::write(project.join("Vagrantfile"), "").unwrap();
+    let mut p = profile();
+    p.local_runtime = Some(LocalRuntimeSource {
+        provider: LocalRuntimeProvider::Vagrant,
+        instance: std::fs::canonicalize(&project)
+            .unwrap()
+            .display()
+            .to_string(),
+    });
+    // `Fake` keys every `ssh-config` call, Vagrant's included, by this name.
+    let fake = Fake::default().on(
+        "colima-ssh-config",
+        false,
+        "",
+        "The provider reports that the machine is not yet ready for SSH.",
+    );
+    let down = check_vm(&env.deps(&fake), &p).await;
+    assert_eq!(down.status, HopStatus::Fail, "{down:?}");
+    assert_eq!(actions(&down), [FixAction::StartVm]);
 }

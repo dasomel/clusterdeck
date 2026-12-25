@@ -626,6 +626,60 @@ pub async fn deploy_public_key(
     }
 }
 
+/// W5a-D1: upper bound for the SSH stage of one host, retries and delays included. Reason: a dead
+/// host used to cost `retries` handshake timeouts before Connect could report it. Cost: a VM that
+/// needs longer to boot than this is reported unreachable. Escape hatch: Connect again, or raise it.
+pub const SSH_STAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Through a bastion one attempt may take all of `BASTION_SSH_TIMEOUT` (30s, two handshakes), so
+/// the stage gets twice that: one retry stays possible.
+const BASTION_STAGE_BUDGET: std::time::Duration =
+    std::time::Duration::from_secs(2 * BASTION_SSH_TIMEOUT.as_secs());
+
+pub fn stage_budget(bastion: Option<&Bastion>) -> std::time::Duration {
+    if bastion.is_some() {
+        BASTION_STAGE_BUDGET
+    } else {
+        SSH_STAGE_BUDGET
+    }
+}
+
+/// W5a-D2: attempts allowed once TCP itself gets no answer. A refused connection (VM booting) is
+/// not one of these and keeps the profile's retry policy.
+const MAX_UNREACHABLE_ATTEMPTS: u32 = 2;
+
+fn is_unreachable_error(detail: &str) -> bool {
+    let no_route = [
+        "No route to host",
+        "Host is down",
+        "Network is unreachable",
+        // The bastion's `-W` forward got no TCP answer from the target.
+        "connect failed: Connection timed out",
+    ]
+    .iter()
+    .any(|s| detail.contains(s));
+    // `connect to host H port N: ...` is TCP itself. "Connection timed out during banner
+    // exchange" has TCP connected (VM booting) and must not match.
+    no_route
+        || detail.split(" port ").skip(1).any(|rest| {
+            let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            rest.starts_with(": Operation timed out") || rest.starts_with(": Connection timed out")
+        })
+}
+
+const BUDGET_EXHAUSTED_PREFIX: &str = "SSH timed out: no answer within ";
+
+fn budget_exhausted_message(budget: std::time::Duration) -> String {
+    format!("{BUDGET_EXHAUSTED_PREFIX}{}s", budget.as_secs())
+}
+
+/// Whether nothing answered at all (dead or hung host), so a further SSH step is pointless.
+pub fn is_no_answer_error(detail: &str) -> bool {
+    is_unreachable_error(detail)
+        || detail.contains("timed out during the handshake")
+        || detail.starts_with(BUDGET_EXHAUSTED_PREFIX)
+}
+
 pub async fn probe_with_retry(
     runner: &dyn CommandRunner,
     host: &Host,
@@ -641,12 +695,36 @@ pub async fn probe_with_retry(
         detail: "No probe attempted".to_string(),
     };
 
+    let budget = stage_budget(bastion);
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut unreachable = 0;
+
     for attempt in 1..=attempts {
-        last_result = probe_auth(runner, host, bastion, password).await;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let probe = probe_auth(runner, host, bastion, password);
+        match tokio::time::timeout(remaining, probe).await {
+            Ok(result) => last_result = result,
+            Err(_) => {
+                // An earlier attempt's error says more than the budget does.
+                if attempt == 1 {
+                    last_result.detail = budget_exhausted_message(budget);
+                }
+                break;
+            }
+        }
         if last_result.reachable {
             return last_result;
         }
+        if is_unreachable_error(&last_result.detail) {
+            unreachable += 1;
+            if unreachable >= MAX_UNREACHABLE_ATTEMPTS {
+                break;
+            }
+        }
         if attempt < attempts {
+            if tokio::time::Instant::now() + retry_delay >= deadline {
+                break;
+            }
             tokio::time::sleep(retry_delay).await;
         }
     }
@@ -769,6 +847,128 @@ mod tests {
         )
         .await;
         assert!(!result.reachable);
+    }
+
+    /// Every attempt fails with `stderr` after `delay`.
+    struct FailingRunner {
+        stderr: &'static str,
+        delay: std::time::Duration,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl CommandRunner for FailingRunner {
+        async fn run(&self, _bin: &str, _args: &[String]) -> Result<CommandOutput, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            Ok(CommandOutput {
+                stdout: String::new(),
+                stderr: self.stderr.into(),
+                success: false,
+            })
+        }
+    }
+
+    async fn probe_failing(stderr: &'static str, delay_secs: u64, retries: u32) -> (usize, u64) {
+        let runner = FailingRunner {
+            stderr,
+            delay: std::time::Duration::from_secs(delay_secs),
+            calls: AtomicUsize::new(0),
+        };
+        let start = tokio::time::Instant::now();
+        let delay = std::time::Duration::from_secs(1);
+        let result = probe_with_retry(&runner, &host(), None, retries, delay, None).await;
+        assert!(!result.reachable);
+        (
+            runner.calls.load(Ordering::SeqCst),
+            start.elapsed().as_secs(),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unreachable_host_is_retried_only_once() {
+        for stderr in [
+            "ssh: connect to host 192.0.2.10 port 22: Operation timed out",
+            "ssh: connect to host 192.0.2.10 port 22: No route to host",
+            "ssh: connect to host 192.0.2.10 port 22: Host is down",
+        ] {
+            assert_eq!(probe_failing(stderr, 5, 10).await, (2, 11), "{stderr}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_connection_keeps_the_retry_policy_within_the_stage_budget() {
+        let refused = "ssh: connect to host 192.0.2.10 port 22: Connection refused";
+        assert_eq!(probe_failing(refused, 0, 5).await, (5, 4));
+        let (_, elapsed) = probe_failing(refused, 0, 1000).await;
+        assert!(elapsed <= SSH_STAGE_BUDGET.as_secs(), "{elapsed}");
+    }
+
+    #[test]
+    fn no_answer_classification_of_ssh_stderr() {
+        for stderr in [
+            "ssh: connect to host 192.0.2.10 port 22: Operation timed out",
+            "ssh: connect to host 192.0.2.10 port 2222: Connection timed out",
+            // Bastion itself dead.
+            "ssh: connect to host 198.51.100.1 port 22: Operation timed out\r\n\
+             Connection closed by UNKNOWN port 65535",
+            // Bastion up, target dead.
+            "channel 0: open failed: connect failed: Connection timed out\r\n\
+             stdio forwarding failed\r\nConnection closed by UNKNOWN port 65535",
+            "channel 0: open failed: connect failed: No route to host\r\n\
+             stdio forwarding failed",
+        ] {
+            assert!(is_no_answer_error(stderr), "{stderr}");
+        }
+        for stderr in [
+            "Connection timed out during banner exchange",
+            "Connection timed out during banner exchange\r\n\
+             Connection to 192.0.2.10 port 22 timed out",
+            // Bastion up, target booting.
+            "channel 0: open failed: connect failed: Connection refused\r\n\
+             stdio forwarding failed\r\nConnection closed by UNKNOWN port 65535",
+            "ssh: connect to host 192.0.2.10 port 22: Connection refused",
+            "u@192.0.2.10: Permission denied (publickey).",
+        ] {
+            assert!(!is_no_answer_error(stderr), "{stderr}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn password_probe_banner_timeout_keeps_the_retry_policy() {
+        let runner = FailingRunner {
+            stderr: "Connection timed out during banner exchange",
+            delay: std::time::Duration::ZERO,
+            calls: AtomicUsize::new(0),
+        };
+        let mut host = host();
+        host.auth = AuthMode::Password;
+        let delay = std::time::Duration::from_secs(1);
+        let result = probe_with_retry(&runner, &host, None, 4, delay, Some("pw")).await;
+        assert!(!result.reachable);
+        assert_eq!(runner.calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bastion_stage_budget_leaves_room_for_one_retry() {
+        let runner = FailingRunner {
+            stderr: "",
+            delay: std::time::Duration::from_secs(3600),
+            calls: AtomicUsize::new(0),
+        };
+        let bastion = Bastion {
+            name: "b".into(),
+            address: "198.51.100.1".into(),
+            port: 22,
+            user: "u".into(),
+            identity_file: None,
+        };
+        let start = tokio::time::Instant::now();
+        let delay = std::time::Duration::from_secs(1);
+        let result = probe_with_retry(&runner, &host(), Some(&bastion), 10, delay, None).await;
+        assert_eq!(runner.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(start.elapsed().as_secs(), 60);
+        assert!(is_no_answer_error(&result.detail), "{}", result.detail);
     }
 
     #[test]
