@@ -438,6 +438,8 @@ pub(crate) async fn curl_k8s_api_value(
     let mut curl_args = vec![
         "-q".to_string(),
         "-s".to_string(),
+        // With `-s`, without this a failure has no message at all; it adds `curl: (N) why`.
+        "-S".to_string(),
         "--connect-timeout".to_string(),
         "5".to_string(),
     ];
@@ -533,7 +535,12 @@ pub(crate) async fn curl_k8s_api_value(
                 return Ok(output.stdout);
             }
         }
-        return Err(format!("curl failed: {}", output.stderr));
+        let reason = if output.stderr.is_empty() {
+            "curl exited with an error and printed no message"
+        } else {
+            &output.stderr
+        };
+        return Err(format!("curl failed: {reason}"));
     }
 
     Ok(output.stdout)
@@ -1844,6 +1851,46 @@ mod tests {
         assert_eq!(args.last().unwrap(), "https://192.0.2.2:6443/api");
         let _ = std::fs::remove_file(bad_ca);
         let _ = std::fs::remove_file(ok);
+    }
+
+    #[tokio::test]
+    async fn curl_failure_carries_curls_exit_code_and_meaning() {
+        use crate::services::process::CommandOutput;
+
+        struct Failing(&'static str);
+
+        #[async_trait::async_trait]
+        impl CommandRunner for Failing {
+            async fn run(&self, _bin: &str, args: &[String]) -> Result<CommandOutput, String> {
+                // `-S` is what makes curl print `curl: (N) ...` while silent.
+                assert!(args.contains(&"-S".to_string()), "{args:?}");
+                Ok(CommandOutput {
+                    stdout: String::new(),
+                    stderr: self.0.to_string(),
+                    success: false,
+                })
+            }
+        }
+
+        let value: serde_yaml::Value = serde_yaml::from_str(
+            "clusters:\n- cluster:\n    server: https://192.0.2.1:6443\nusers:\n- user: {}\n",
+        )
+        .unwrap();
+        for (stderr, expected) in [
+            (
+                "curl: (28) Connection timed out",
+                "curl failed: curl: (28) Connection timed out",
+            ),
+            (
+                "",
+                "curl failed: curl exited with an error and printed no message",
+            ),
+        ] {
+            let err = curl_k8s_api_value(&Failing(stderr), &value, "/api", CurlOptions::default())
+                .await
+                .unwrap_err();
+            assert_eq!(err, expected);
+        }
     }
 
     #[tokio::test]

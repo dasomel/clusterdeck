@@ -50,8 +50,9 @@ const VAGRANT_LIFECYCLE_UNSUPPORTED: &str = "Vagrant lifecycle actions are not s
 pub enum LocalRuntimeProvider {
     Colima,
     Lima,
-    /// Profile source only (`Profile.local_runtime`, instance = project directory), used to
-    /// re-resolve endpoints. `from_str` rejects it, so no lifecycle command can select it.
+    /// Profile source (`Profile.local_runtime`, instance = project directory). `from_str` rejects
+    /// it, so no name-based lifecycle action can select it; start goes through
+    /// `start_vagrant_project` (ADR-0012 amendment 2026-12-25).
     Vagrant,
 }
 
@@ -291,6 +292,42 @@ pub async fn start_instance(
         }
         LocalRuntimeProvider::Vagrant => return Err(VAGRANT_LIFECYCLE_UNSUPPORTED.into()),
     };
+    Ok(LifecycleActionResult {
+        success: output.success,
+        message: tail_message(&output),
+    })
+}
+
+/// `vagrant up` output is far longer than the runner's default cap, which would kill the boot.
+const VAGRANT_UP_MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
+/// Starts every machine of a profile's Vagrant project. This runs the project's `Vagrantfile`,
+/// so it sits behind the ADR-0012 gate.
+pub async fn start_vagrant_project(
+    runner: &dyn CommandRunner,
+    project_dir: &str,
+) -> Result<LifecycleActionResult, String> {
+    if !local_runtime::is_gated_vagrant_project(project_dir) {
+        return Err(format!(
+            "not a Vagrant project ClusterDeck can start: {project_dir}"
+        ));
+    }
+    let limits = process::CommandLimits {
+        timeout: LIFECYCLE_TIMEOUT,
+        max_output_bytes: VAGRANT_UP_MAX_OUTPUT,
+    };
+    let args = ["up".to_string()];
+    let env = [("VAGRANT_CWD".to_string(), project_dir.to_string())];
+    let run = runner.run_bounded_with_env("vagrant", &args, &env, limits);
+    // The runner enforces `LIFECYCLE_TIMEOUT`; the outer guard is later so the runner's own
+    // kill-and-report path wins.
+    let guard = LIFECYCLE_TIMEOUT + std::time::Duration::from_secs(5);
+    let output = tokio::time::timeout(guard, run).await.map_err(|_| {
+        format!(
+            "vagrant up timed out after {}s",
+            LIFECYCLE_TIMEOUT.as_secs()
+        )
+    })??;
     Ok(LifecycleActionResult {
         success: output.success,
         message: tail_message(&output),
@@ -582,6 +619,71 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use std::sync::Mutex as StdMutex;
+
+    type Call = (String, Vec<String>, Vec<(String, String)>);
+
+    #[derive(Default)]
+    struct EnvRunner {
+        calls: StdMutex<Vec<Call>>,
+    }
+
+    #[async_trait]
+    impl CommandRunner for EnvRunner {
+        async fn run(&self, bin: &str, args: &[String]) -> Result<CommandOutput, String> {
+            self.run_with_env(bin, args, &[]).await
+        }
+
+        async fn run_with_env(
+            &self,
+            bin: &str,
+            args: &[String],
+            env: &[(String, String)],
+        ) -> Result<CommandOutput, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((bin.to_string(), args.to_vec(), env.to_vec()));
+            Ok(CommandOutput {
+                stdout: "up".to_string(),
+                stderr: String::new(),
+                success: true,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn vagrant_start_is_gated_and_runs_up_in_the_project() {
+        let root = std::env::temp_dir().join(format!("cd-vagrant-up-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let dir = root.to_str().unwrap();
+        let runner = EnvRunner::default();
+
+        // No Vagrantfile, then a Vagrantfile that was never brought up.
+        assert!(start_vagrant_project(&runner, dir).await.is_err());
+        std::fs::write(root.join("Vagrantfile"), "").unwrap();
+        assert!(start_vagrant_project(&runner, dir).await.is_err());
+        std::fs::create_dir_all(root.join(".vagrant/machines")).unwrap();
+        let dotted = format!("{dir}/../{}", root.file_name().unwrap().to_str().unwrap());
+        for bad in ["relative/dir", dotted.as_str()] {
+            assert!(start_vagrant_project(&runner, bad).await.is_err(), "{bad}");
+        }
+        assert!(runner.calls.lock().unwrap().is_empty());
+
+        let result = start_vagrant_project(&runner, dir).await.unwrap();
+        assert!(result.success);
+        let calls = runner.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            [(
+                "vagrant".to_string(),
+                vec!["up".to_string()],
+                vec![("VAGRANT_CWD".to_string(), dir.to_string())]
+            )]
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     struct FakeRunner {
         colima_list: &'static str,

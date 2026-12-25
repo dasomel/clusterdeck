@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-10-31
 - Amended: 2026-12-24 (Vagrant as a profile source, see the last section)
+- Amended: 2026-12-25 (starting a Vagrant project, see the last section)
 - Amends: [ADR-0007](0007-local-runtime-lifecycle-actions.md) D7 ("Create/delete/reconfigure ... out of bounds")
 
 ## Context
@@ -337,3 +338,22 @@ makes the profile invalid until the path is corrected.
 
 **Escape hatch.** Delete the `local_runtime` block of the profile in `profiles.yaml`. The profile
 keeps its saved endpoints and no Vagrant command runs for it.
+
+## Amendment 2026-12-25: starting a profile's Vagrant project
+
+`start_local_runtime` accepts provider `vagrant`, with `instance_name` = the profile's canonical
+project directory, and only when a stored profile with provider `vagrant` is bound to that directory. It runs `vagrant up` (no machine name) with `VAGRANT_CWD=<dir>`, only after the
+Vagrantfile execution gate: `is_safe_vagrant_project_dir`, a `Vagrantfile`, and `.vagrant/machines`.
+`stop`, `restart` and the shell actions still refuse Vagrant. Doctor offers `start_vm` for a stopped
+Vagrant-bound profile.
+
+- Reason: a stopped VM was diagnosed but could not be started from the app, although recreated and
+  halted VMs are the core scenario.
+- Cost: it evaluates the project's `Vagrantfile` (arbitrary Ruby, including provisioners), starts
+  every autostart machine of the project, and can run for minutes (bounded at 600s; on expiry the
+  `vagrant` process is killed, which can leave machines half-provisioned). It is killed the same
+  way if its output exceeds the 16 MiB cap, even while the boot is healthy. Its guard key is the
+  project directory, so it does not exclude a concurrent delete of one machine of that project;
+  only Vagrant's own machine lock applies.
+- Escape hatch: run `vagrant up` in the project directory in a terminal.
+

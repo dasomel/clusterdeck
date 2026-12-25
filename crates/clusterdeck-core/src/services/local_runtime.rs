@@ -1271,18 +1271,23 @@ fn sole_vagrant_machine(dir: &Path) -> Option<String> {
     names.next().is_none().then_some(first)
 }
 
+/// ADR-0012 Vagrantfile execution gate. VAGRANT_CWD evaluates the Vagrantfile there (Ruby) and
+/// searches parents when it is missing; `.vagrant/machines` shows that the user already ran
+/// `vagrant up` in this directory.
+pub(crate) fn is_gated_vagrant_project(project_dir: &str) -> bool {
+    let dir = Path::new(project_dir);
+    crate::services::validate::is_safe_vagrant_project_dir(project_dir)
+        && dir.join("Vagrantfile").is_file()
+        && dir.join(".vagrant/machines").is_dir()
+}
+
 async fn refresh_vagrant_endpoints(
     runner: &dyn CommandRunner,
     profile: &mut crate::services::config::Profile,
     project_dir: &str,
 ) -> EndpointRefresh {
     let dir = Path::new(project_dir);
-    // VAGRANT_CWD evaluates the Vagrantfile there (Ruby), and searches parents when it is missing.
-    // `.vagrant/machines` shows that the user already ran `vagrant up` in this directory.
-    if !crate::services::validate::is_safe_vagrant_project_dir(project_dir)
-        || !dir.join("Vagrantfile").is_file()
-        || !dir.join(".vagrant/machines").is_dir()
-    {
+    if !is_gated_vagrant_project(project_dir) {
         return EndpointRefresh::Unchanged;
     }
     let single_host = profile.hosts.len() == 1;
