@@ -10,6 +10,10 @@ struct ProfileEditorHostsSection: View {
     var body: some View {
         Section {
             if let err = model.detectError { ProfileEditorErrorText(text: err) }
+            if let info = model.detectInfo {
+                Text(info).font(CD.Typo.caption).foregroundStyle(CD.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             if let detected = model.detectedHosts { detectedBox(detected) }
             if model.draft.hosts.isEmpty {
                 Text("No hosts added yet. Use “Add host” to configure target machines.")
@@ -180,7 +184,7 @@ struct ProfileEditorKubeconfigSection: View {
             Toggle("Fetch kubeconfig from this profile", isOn: Binding(get: { model.draft.useKubeconfig }, set: { model.setUseKubeconfig($0) }))
             if model.draft.useKubeconfig {
                 if let rt = model.draft.localRuntime {
-                    Text("This profile's SSH address and port are re-detected from \(rt.provider == .colima ? "Colima" : "Lima") before each connection, so they stay correct after a VM restart.")
+                    Text("This profile's SSH address and port are re-detected from \(rt.provider.detectionSource) before each connection, so they stay correct after a VM restart.")
                         .font(CD.Typo.caption).foregroundStyle(CD.textTertiary)
                 }
                 TextField("Remote path *", text: $model.draft.kubeRemotePath, prompt: Text("/etc/kubernetes/admin.conf"))

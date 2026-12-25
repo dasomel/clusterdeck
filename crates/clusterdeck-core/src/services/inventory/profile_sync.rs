@@ -141,13 +141,9 @@ pub async fn build_target(
         .await
         .unwrap_or(None);
 
-        let pdir2 = dir.to_path_buf();
-        let mname2 = m.name.clone();
-        let (static_ip, m_k3s) = tokio::task::spawn_blocking(move || {
-            crate::services::local_runtime::find_static_vagrant_info(&pdir2, &mname2)
-        })
-        .await
-        .unwrap_or((None, false));
+        let (static_ip, m_k3s) =
+            crate::services::local_runtime::static_vagrant_info_blocking(environment, &m.name)
+                .await;
         if m_k3s {
             has_k3s = true;
         }

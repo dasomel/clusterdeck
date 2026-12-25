@@ -203,6 +203,106 @@ final class ProfileEditorModelTests: XCTestCase {
         XCTAssertTrue(m.detectError?.contains("VMs (a, b)") == true)
     }
 
+    func testStoppedRedetectKeepsSavedAddressAndIdentityAndBinds() {
+        let saved = Profile(id: "vg", name: "VG", hosts: [Host(
+            name: "default", address: "192.168.56.10", port: 2200, user: "vagrant", identityFile: "/mine/key")])
+        var stopped = detected("default", provider: "Vagrant", address: "127.0.0.1", port: 2222, volatile: true)
+        stopped.vagrantProjectDir = "/proj"
+        stopped.status = "stopped"
+        for applyAll in [false, true] {
+            let m = ProfileEditorModel(initial: saved)
+            if applyAll { m.applyAllFromGroup([stopped]) } else { m.applyDetectedHost(stopped) }
+            let host = m.buildProfile().hosts[0]
+            XCTAssertEqual(host.address, "192.168.56.10")
+            XCTAssertEqual(host.port, 2200)
+            XCTAssertEqual(host.identityFile, "/mine/key")
+            XCTAssertEqual(m.buildProfile().localRuntime, LocalRuntimeSource(provider: .vagrant, instance: "/proj"))
+            XCTAssertNil(m.validate())
+            XCTAssertNil(m.detectError)
+            XCTAssertEqual(m.detectInfo,
+                           "VM is stopped — kept the saved address; it will be re-resolved when the VM runs.")
+        }
+    }
+
+    private func vagrantForward(_ name: String = "default", project: String = "/proj",
+                                status: String = "Stopped") -> DiscoveredLocalHost {
+        var h = detected(name, provider: "Vagrant", address: "127.0.0.1", port: 2222, volatile: true)
+        h.vagrantProjectDir = project
+        h.status = status
+        return h
+    }
+
+    private func savedVagrant(source: String?, user: String = "admin") -> Profile {
+        var p = Profile(id: "vg", name: "VG", hosts: [Host(
+            name: "default", address: "192.168.56.10", port: 2200, user: user, identityFile: "/mine/key")])
+        p.localRuntime = source.map { LocalRuntimeSource(provider: .vagrant, instance: $0) }
+        return p
+    }
+
+    func testOtherProjectSameNameDoesNotKeepSavedValues() {
+        for applyAll in [false, true] {
+            let m = ProfileEditorModel(initial: savedVagrant(source: "/a"))
+            let other = vagrantForward(project: "/b")
+            if applyAll { m.applyAllFromGroup([other]) } else { m.applyDetectedHost(other) }
+            XCTAssertEqual(m.draft.hosts.map(\.address), [""])
+            XCTAssertEqual(m.draft.hosts[0].identityFile, "/k/id")
+            XCTAssertNil(m.detectInfo)
+            XCTAssertTrue(m.detectError?.contains("VM \"default\"") == true)
+        }
+    }
+
+    func testRunningVolatileKeepsAddressAndTakesDetectedIdentity() {
+        for applyAll in [false, true] {
+            let m = ProfileEditorModel(initial: savedVagrant(source: "/proj"))
+            let running = vagrantForward(status: "Running")
+            if applyAll { m.applyAllFromGroup([running]) } else { m.applyDetectedHost(running) }
+            let host = m.draft.hosts[0]
+            XCTAssertEqual(host.address, "192.168.56.10")
+            XCTAssertEqual(host.port, "2200")
+            XCTAssertEqual(host.user, "vagrant")
+            XCTAssertEqual(host.identityFile, "/k/id")
+            XCTAssertNil(m.detectError)
+            XCTAssertEqual(m.detectInfo, "Kept the saved address; the VM's private IP could not be detected.")
+        }
+    }
+
+    func testStoppedKeepFillsEmptyUser() {
+        let m = ProfileEditorModel(initial: savedVagrant(source: "/proj", user: ""))
+        m.applyDetectedHost(vagrantForward())
+        XCTAssertEqual(m.draft.hosts[0].user, "vagrant")
+        XCTAssertEqual(m.draft.hosts[0].identityFile, "/mine/key")
+    }
+
+    func testStoppedKeepOnUnboundProfileDoesNotPromiseReresolution() {
+        let m = ProfileEditorModel(initial: savedVagrant(source: nil))
+        m.applyAllFromGroup([vagrantForward(), vagrantForward("other", project: "/b")])
+        XCTAssertNil(m.draft.localRuntime)
+        XCTAssertEqual(m.detectInfo, "VM is stopped — kept the saved address.")
+    }
+
+    func testApplyAllReportsKeptAndMissingHosts() {
+        let m = ProfileEditorModel(initial: savedVagrant(source: "/proj"))
+        m.applyAllFromGroup([vagrantForward(), vagrantForward("worker")])
+        XCTAssertEqual(m.draft.hosts.map(\.address), ["192.168.56.10", ""])
+        XCTAssertTrue(m.detectError?.contains("VM \"worker\"") == true)
+        XCTAssertEqual(m.detectInfo,
+                       "VM is stopped — kept the saved address; it will be re-resolved when the VM runs.")
+    }
+
+    func testRunningRedetectUpdatesSavedAddress() {
+        let m = ProfileEditorModel(initial: sample())
+        m.applyDetectedHost(detected("m1", address: "10.0.0.99"))
+        XCTAssertEqual(m.draft.hosts.map(\.address), ["10.0.0.99"])
+        XCTAssertEqual(m.draft.hosts[0].identityFile, "/k/id")
+        XCTAssertNil(m.detectInfo)
+    }
+
+    func testRuntimeProviderDetectionSource() {
+        XCTAssertEqual(LocalRuntimeProvider.colima.detectionSource, "Colima")
+        XCTAssertEqual(LocalRuntimeProvider.lima.detectionSource, "Lima")
+        XCTAssertEqual(LocalRuntimeProvider.vagrant.detectionSource, "the Vagrant project")
+    }
+
     func testApplyAllPicksMasterForKubeconfigAndGrouping() {
         let m = ProfileEditorModel(initial: nil)
         let items = [detected("worker1", instance: "Colima", provider: "Colima"),
