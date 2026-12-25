@@ -727,6 +727,19 @@ fn extract_ip_from_vagrantfile(
     None
 }
 
+/// Reads the Vagrantfile on the blocking pool: a file under a TCC-protected folder (~/Documents)
+/// can block `open()` until the user answers the macOS consent prompt, and the FFI runtime is
+/// single-threaded, so a direct read would freeze every other command meanwhile.
+pub(crate) async fn static_vagrant_info_blocking(
+    dir: &str,
+    machine: &str,
+) -> (Option<String>, bool) {
+    let (dir, machine) = (std::path::PathBuf::from(dir), machine.to_string());
+    tokio::task::spawn_blocking(move || find_static_vagrant_info(&dir, &machine))
+        .await
+        .unwrap_or((None, false))
+}
+
 pub fn find_static_vagrant_info(vagrant_dir: &Path, machine_name: &str) -> (Option<String>, bool) {
     let mut detected_ip = None;
     let mut has_k3s = false;
@@ -852,7 +865,7 @@ async fn detect_vagrant(runner: &dyn CommandRunner) -> Vec<DiscoveredLocalHost> 
 
         let is_running = entry.state.eq_ignore_ascii_case("running");
 
-        let (static_ip, _) = find_static_vagrant_info(Path::new(&entry.directory), &entry.name);
+        let (static_ip, _) = static_vagrant_info_blocking(&entry.directory, &entry.name).await;
         let mut guest_kubeconfig = None;
 
         let mut address = "127.0.0.1".to_string();
@@ -1227,7 +1240,8 @@ async fn resolve_vagrant_endpoint(
             .is_dir()
     });
     let endpoint = if vmware || !is_reachable_address(&ssh.address) {
-        let mut found = find_static_vagrant_info(dir, &machine)
+        let mut found = static_vagrant_info_blocking(&dir.to_string_lossy(), &machine)
+            .await
             .0
             .filter(|ip| is_reachable_address(ip));
         if found.is_none() {

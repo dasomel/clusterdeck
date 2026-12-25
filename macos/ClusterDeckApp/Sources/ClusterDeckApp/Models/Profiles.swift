@@ -48,7 +48,18 @@ struct KubeconfigSource: Codable, Sendable, Hashable {
     var context: String
 }
 
-enum LocalRuntimeProvider: String, Codable, Sendable, Hashable { case colima, lima, vagrant }
+enum LocalRuntimeProvider: String, Codable, Sendable, Hashable {
+    case colima, lima, vagrant
+
+    /// Where the address is re-detected from, as it reads in a sentence.
+    var detectionSource: String {
+        switch self {
+        case .colima: "Colima"
+        case .lima: "Lima"
+        case .vagrant: "the Vagrant project"
+        }
+    }
+}
 
 struct LocalRuntimeSource: Codable, Sendable, Hashable {
     var provider: LocalRuntimeProvider

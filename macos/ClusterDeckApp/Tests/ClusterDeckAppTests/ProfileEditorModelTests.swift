@@ -203,6 +203,40 @@ final class ProfileEditorModelTests: XCTestCase {
         XCTAssertTrue(m.detectError?.contains("VMs (a, b)") == true)
     }
 
+    func testStoppedRedetectKeepsSavedAddressAndIdentityAndBinds() {
+        let saved = Profile(id: "vg", name: "VG", hosts: [Host(
+            name: "default", address: "192.168.56.10", port: 2200, user: "vagrant", identityFile: "/mine/key")])
+        var stopped = detected("default", provider: "Vagrant", address: "127.0.0.1", port: 2222, volatile: true)
+        stopped.vagrantProjectDir = "/proj"
+        for applyAll in [false, true] {
+            let m = ProfileEditorModel(initial: saved)
+            if applyAll { m.applyAllFromGroup([stopped]) } else { m.applyDetectedHost(stopped) }
+            let host = m.buildProfile().hosts[0]
+            XCTAssertEqual(host.address, "192.168.56.10")
+            XCTAssertEqual(host.port, 2200)
+            XCTAssertEqual(host.identityFile, "/mine/key")
+            XCTAssertEqual(m.buildProfile().localRuntime, LocalRuntimeSource(provider: .vagrant, instance: "/proj"))
+            XCTAssertNil(m.validate())
+            XCTAssertNil(m.detectError)
+            XCTAssertEqual(m.detectInfo,
+                           "VM is stopped — kept the saved address; it will be re-resolved when the VM runs.")
+        }
+    }
+
+    func testRunningRedetectUpdatesSavedAddress() {
+        let m = ProfileEditorModel(initial: sample())
+        m.applyDetectedHost(detected("m1", address: "10.0.0.99"))
+        XCTAssertEqual(m.draft.hosts.map(\.address), ["10.0.0.99"])
+        XCTAssertEqual(m.draft.hosts[0].identityFile, "/k/id")
+        XCTAssertNil(m.detectInfo)
+    }
+
+    func testRuntimeProviderDetectionSource() {
+        XCTAssertEqual(LocalRuntimeProvider.colima.detectionSource, "Colima")
+        XCTAssertEqual(LocalRuntimeProvider.lima.detectionSource, "Lima")
+        XCTAssertEqual(LocalRuntimeProvider.vagrant.detectionSource, "the Vagrant project")
+    }
+
     func testApplyAllPicksMasterForKubeconfigAndGrouping() {
         let m = ProfileEditorModel(initial: nil)
         let items = [detected("worker1", instance: "Colima", provider: "Colima"),

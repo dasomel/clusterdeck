@@ -288,14 +288,16 @@ async fn check_unbound_vagrant(deps: &DoctorDeps<'_>, profile: &Profile) -> Doct
     if !output.success {
         return skipped();
     }
-    let matching: Vec<_> = local_runtime::parse_vagrant_global_status(&output.stdout)
-        .into_iter()
-        .filter(|e| {
-            let (ip, _) = local_runtime::find_static_vagrant_info(Path::new(&e.directory), &e.name);
-            ip.filter(|ip| !is_loopback_address(ip))
-                .is_some_and(|ip| profile.hosts.iter().any(|h| h.address == ip))
-        })
-        .collect();
+    let mut matching = Vec::new();
+    for e in local_runtime::parse_vagrant_global_status(&output.stdout) {
+        let (ip, _) = local_runtime::static_vagrant_info_blocking(&e.directory, &e.name).await;
+        if ip
+            .filter(|ip| !is_loopback_address(ip))
+            .is_some_and(|ip| profile.hosts.iter().any(|h| h.address == ip))
+        {
+            matching.push(e);
+        }
+    }
     // Several projects can reuse one address: a running one answers for it.
     let running = |state: &str| state.eq_ignore_ascii_case("running");
     let Some(machine) = matching.first() else {
