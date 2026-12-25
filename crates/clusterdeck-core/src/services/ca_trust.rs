@@ -570,6 +570,11 @@ pub async fn discover_cluster_cas(
     kubeconfig_path: &Path,
     endpoints: &[DiscoveredEndpoint],
 ) -> Result<Vec<DiscoveredCa>, String> {
+    // Nothing to map a CA to: skip the API queries, which wait out their timeouts on a
+    // cluster that is down (a dead-host Connect returns no endpoints).
+    if endpoints.is_empty() {
+        return Ok(Vec::new());
+    }
     let ingress_json = query_k8s_api_json(
         runner,
         kubeconfig_path,
@@ -1637,6 +1642,24 @@ mod tests {
         assert!(result.is_err());
 
         let _ = std::fs::remove_file(&temp_kc);
+    }
+
+    #[tokio::test]
+    async fn discover_cluster_cas_runs_nothing_without_endpoints() {
+        struct UnusedRunner;
+        #[async_trait::async_trait]
+        impl CommandRunner for UnusedRunner {
+            async fn run(
+                &self,
+                _bin: &str,
+                _args: &[String],
+            ) -> Result<crate::services::process::CommandOutput, String> {
+                panic!("no endpoints means no API queries");
+            }
+        }
+        let missing = std::path::Path::new("/nonexistent/kubeconfig");
+        let result = discover_cluster_cas(&UnusedRunner, missing, &[]).await;
+        assert_eq!(result.unwrap().len(), 0);
     }
 
     #[tokio::test]

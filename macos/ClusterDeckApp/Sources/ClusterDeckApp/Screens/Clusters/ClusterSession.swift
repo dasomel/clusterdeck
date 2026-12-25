@@ -253,9 +253,13 @@ final class ClusterSession {
             resetStatusBaseline()
             lastResult = SessionResult(result)
             await loadHostsStatus()
-            do {
-                caViews = try await api.discoverClusterCas(profile.id, result.endpoints)
-            } catch {
+            if result.verification.kubernetes, !result.endpoints.isEmpty {
+                do {
+                    caViews = try await api.discoverClusterCas(profile.id, result.endpoints)
+                } catch {
+                    caViews = []
+                }
+            } else {
                 caViews = []
             }
             guard target == targetSnapshot else { pushDiscarded(profile.name); return }
