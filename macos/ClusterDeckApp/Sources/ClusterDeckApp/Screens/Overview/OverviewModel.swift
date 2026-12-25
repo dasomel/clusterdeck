@@ -7,6 +7,8 @@ import Observation
 final class OverviewModel {
     private(set) var loadingStatuses = false
     private(set) var lastChecked = Date()
+    /// Seam for the screenshot renderer, so the "Checked" time is reproducible on any machine and locale.
+    static var checkedText: (Date) -> String = { Format.formatTimeOnly($0) }
 
     @ObservationIgnored private var generation = 0
 

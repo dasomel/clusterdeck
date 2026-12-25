@@ -116,6 +116,21 @@ final class DoctorProgressTests: XCTestCase {
         XCTAssertEqual(steps.map(\.state), [.ok, .skipped, .ok, .running, .idle])
     }
 
+    func testAdminPasswordHintOnlyWhileNameResolutionRuns() {
+        func hint(_ mapping: HostMapping, _ current: ProgressEvent?) -> String {
+            ConnectProgressLine.adminPromptHint(profile: profile(mapping: mapping), current: current)
+        }
+        for mapping in [HostMapping.hosts, .localDns] {
+            XCTAssertTrue(hint(mapping, event(0, step: .dns)).contains("administrator password"))
+            XCTAssertEqual(hint(mapping, nil), "")
+            for step in [ProgressStep.resolve, .ssh, .kubeconfig, .verify] {
+                XCTAssertEqual(hint(mapping, event(0, step: step)), "", step.rawValue)
+            }
+            XCTAssertEqual(hint(mapping, event(0, step: .dns, state: .ok)), "")
+        }
+        XCTAssertEqual(hint(.off, event(0, step: .dns)), "")
+    }
+
     // MARK: doctor fixes
 
     private func fix(_ action: DoctorAction, confirm: Bool = false) -> DoctorFix {
@@ -177,8 +192,7 @@ final class DoctorProgressTests: XCTestCase {
     }
 
     func testBlockedFixesExplainAndDoNothing() async {
-        let vagrant = profile(runtime: LocalRuntimeSource(provider: .vagrant, instance: "default"))
-        for (p, action) in [(profile(), DoctorAction.startVm), (vagrant, .startVm), (profile(), .bootstrap)] {
+        for (p, action) in [(profile(), DoctorAction.startVm), (profile(), .bootstrap)] {
             let mock = MockBackend()
             let (s, _) = make(mock, p)
             await s.requestFix(fix(action))
@@ -186,6 +200,25 @@ final class DoctorProgressTests: XCTestCase {
             XCTAssertNil(s.pendingFix)
             XCTAssertTrue(mock.calls.isEmpty)
         }
+    }
+
+    func testVagrantStartConfirmsThenRunsWithTheProjectDirectory() async throws {
+        let dir = "/Users/demo/lab"
+        let vagrant = profile(runtime: LocalRuntimeSource(provider: .vagrant, instance: dir))
+        let mock = MockBackend()
+        mock.stub("start_local_runtime", json: #"{"success":true,"message":""}"#)
+        let (s, _) = make(mock, vagrant)
+        await s.requestFix(fix(.startVm))
+        XCTAssertTrue(mock.calls.isEmpty)
+        let message = try XCTUnwrap(s.pendingFix?.message)
+        for part in ["vagrant up", "minutes", dir] { XCTAssertTrue(message.contains(part), part) }
+        await s.confirmPendingFix()
+        let call = try XCTUnwrap(mock.calls.first { $0.command == "start_local_runtime" })
+        let args = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(call.argsJson.utf8)) as? [String: String])
+        XCTAssertEqual(args, ["provider": "vagrant", "instance_name": dir])
+        XCTAssertNil(s.doctorError)
+        XCTAssertEqual(NextAction.forFailure(["VM is not running"], profile: vagrant, retry: .retryConnect),
+                       [.retryConnect, .diagnose, .startVm])
     }
 
     func testLocalNetworkFixOpensSettingsWithoutCoreCall() async {

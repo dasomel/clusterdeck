@@ -11,6 +11,8 @@ struct MainWindow: View {
     @Environment(\.api) private var api
     @Environment(ClusterSessionsStore.self) private var sessions
     @State private var version = AppVersion.bundleVersion ?? "…"
+    /// Seam for the screenshot renderer: under `swift test` the bundle version is the test runner's.
+    var versionOverride: String?
 
     private var badges: [AppSection: Int] {
         Self.badges(OverviewModel().attention(profiles: profiles.profiles, inventory: inventory.inventory, sessions: sessions))
@@ -47,7 +49,7 @@ struct MainWindow: View {
                 badges: badges,
                 effectiveScheme: theme.effective(system: scheme),
                 onToggleTheme: { theme.toggle(system: scheme) },
-                version: version
+                version: versionOverride ?? version
             )
             ZStack {
                 if sectionStore.visited.contains(.overview) {

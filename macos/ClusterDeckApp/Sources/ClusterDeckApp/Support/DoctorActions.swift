@@ -28,11 +28,8 @@ enum DoctorAction: String, Sendable, Hashable, CaseIterable {
     func blocker(for profile: Profile) -> String? {
         switch self {
         case .startVm:
-            guard let runtime = profile.localRuntime else {
-                return "This profile is not linked to a local VM. Start the machine yourself, then run Diagnose again."
-            }
-            return runtime.provider == .vagrant
-                ? "ClusterDeck cannot start Vagrant machines. Run `vagrant up` in the project directory, then run Diagnose again."
+            return profile.localRuntime == nil
+                ? "This profile is not linked to a local VM. Start the machine yourself, then run Diagnose again."
                 : nil
         case .bootstrap:
             return profile.bootstrap.enabled ? nil : "Turn on SSH bootstrap in Edit Cluster, then Connect."
@@ -50,6 +47,8 @@ struct PendingFix: Sendable, Hashable, Identifiable {
 
     static func message(_ action: DoctorAction, profile: Profile) -> String {
         switch action {
+        case .startVm where profile.localRuntime?.provider == .vagrant:
+            "Run `vagrant up` in \"\(profile.localRuntime?.instance ?? "")\" for \(profile.name)? This can take several minutes."
         case .startVm: "Start the local VM \"\(profile.localRuntime?.instance ?? "")\" for \(profile.name)?"
         case .syncHosts: "Update this Mac's host name mapping for \(profile.name)? macOS may ask for your administrator password."
         case .connect: "Connect and sync \(profile.name)? macOS may ask for your administrator password."

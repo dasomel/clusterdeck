@@ -132,10 +132,17 @@ struct ClusterDetail: View {
 }
 
 /// Elapsed-time line for a running Connect: the latest progress message, else the whole chain.
-private struct ConnectProgressLine: View {
+struct ConnectProgressLine: View {
     var profile: Profile
     var started: Date
     var current: ProgressEvent?
+
+    /// Only the core's name-resolution step (hosts file / local DNS) can raise the administrator prompt;
+    /// it emits no events while the profile's mapping is off.
+    static func adminPromptHint(profile: Profile, current: ProgressEvent?) -> String {
+        guard profile.hostMapping != .off, current?.step == .dns, current?.state == .running else { return "" }
+        return " macOS may ask for your administrator password."
+    }
 
     private var chain: String {
         var steps = profile.bootstrap.enabled ? ["SSH bootstrap", "SSH"] : ["SSH"]
@@ -148,7 +155,7 @@ private struct ConnectProgressLine: View {
             HStack(spacing: CD.Space.s2) {
                 CDSpinner(size: 12)
                 Text("\(current?.message ?? "\(chain) in progress") (\(max(0, Int(context.date.timeIntervalSince(started))))s)"
-                     + (profile.hostMapping == .off ? "" : " macOS may ask for your administrator password."))
+                     + Self.adminPromptHint(profile: profile, current: current))
                     .font(CD.Typo.caption).foregroundStyle(CD.textSecondary)
             }
         }

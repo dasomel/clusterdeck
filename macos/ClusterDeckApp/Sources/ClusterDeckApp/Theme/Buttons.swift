@@ -158,7 +158,7 @@ struct CDBusyLabel: View {
     var body: some View {
         HStack(spacing: CD.Space.s2 - 2) {
             if busy { CDSpinner(size: 12) } else if let systemImage { Image(systemName: systemImage) }
-            Text(title)
+            Text(title).lineLimit(1).fixedSize(horizontal: true, vertical: false)
         }
     }
 }

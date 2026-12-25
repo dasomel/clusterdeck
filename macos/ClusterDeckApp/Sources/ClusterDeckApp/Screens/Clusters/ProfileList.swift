@@ -67,7 +67,7 @@ private struct ClustersProfileRow: View {
                 }
             }
             HStack(spacing: CD.Space.s2) {
-                Text("\(profile.hosts.count) hosts · \(profile.bastion != nil ? "Bastion" : "Direct")")
+                Text("\(profile.hosts.count) \(profile.hosts.count == 1 ? "host" : "hosts") · \(profile.bastion != nil ? "Bastion" : "Direct")")
                     .font(CD.Typo.ui(CD.Typo.xs)).foregroundStyle(CD.textTertiary)
                 if let steps { PatchRail(steps: steps, variant: .mini) }
             }
