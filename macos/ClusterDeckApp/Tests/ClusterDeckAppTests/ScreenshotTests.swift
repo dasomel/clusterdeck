@@ -23,6 +23,7 @@ final class ScreenshotTests: XCTestCase {
         // Card open state and the section are persisted in the test runner's defaults.
         UserDefaults.standard.removeObject(forKey: CollapsedCards.storageKey)
         defer { UserDefaults.standard.removeObject(forKey: SectionStore.storageKey) }
+        defer { NSApp.appearance = nil }
 
         let root = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../..").standardizedFileURL
         let out = root.appendingPathComponent("docs/screenshots")
@@ -55,7 +56,6 @@ final class ScreenshotTests: XCTestCase {
                            DoctorSheet(session: session, profileName: failing.name).clusterDeckEnvironment(doctor),
                            size: CGSize(width: 560, height: 600))
         }
-        NSApp.appearance = nil
     }
 
     private func shell(_ stores: AppStores) -> some View {
