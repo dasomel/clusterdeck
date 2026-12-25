@@ -197,23 +197,43 @@ final class ProfileEditorModel {
         return "The private IP for \(target) could not be determined (only a volatile 127.0.0.1 forwarded port was found). Start the VM / add a private_network, or use Infrastructure → Set up cluster, or type the IP manually."
     }
 
-    /// A stopped VM only reports a volatile forward and Vagrant's shared insecure key, so a saved host
-    /// of the same name keeps its address, port and identity file. Nil when there is nothing saved.
-    private static func keptHost(_ d: DiscoveredLocalHost,
-                                 in hosts: [ProfileEditorHostDraft]) -> ProfileEditorHostDraft? {
+    private static func isStopped(_ d: DiscoveredLocalHost) -> Bool {
+        d.status.caseInsensitiveCompare("Stopped") == .orderedSame
+    }
+
+    /// A volatile forward carries no usable endpoint, so a saved host of the same name keeps its own,
+    /// but only when the profile was unbound or bound to the detected runtime (another project's
+    /// machine names collide). A stopped VM also keeps the saved identity (detection only has Vagrant's
+    /// shared insecure key); a running one takes the detected identity. Nil when there is nothing to keep.
+    private static func keptHost(_ d: DiscoveredLocalHost, in hosts: [ProfileEditorHostDraft],
+                                 previousSource: LocalRuntimeSource?) -> ProfileEditorHostDraft? {
         guard d.volatileForward ?? false,
+              previousSource == nil || previousSource == localRuntimeSource(d),
               var kept = hosts.first(where: { $0.name == d.hostName && !$0.address.trimmed.isEmpty })
         else { return nil }
+        guard isStopped(d) else {
+            var host = editorHost(d)
+            host.address = kept.address
+            host.port = kept.port
+            return host
+        }
         if kept.user.trimmed.isEmpty { kept.user = d.user }
         return kept
     }
 
-    private func reportVolatile(missing: [String], kept: Bool) {
+    private func reportVolatile(missing: [String], kept: [DiscoveredLocalHost]) {
         detectError = missing.isEmpty ? nil : Self.volatileForwardMessage(missing)
-        // An unbound profile is never re-resolved, so only promise that when it is bound.
-        detectInfo = !kept ? nil : draft.localRuntime == nil
-            ? "VM is stopped — kept the saved address."
-            : "VM is stopped — kept the saved address; it will be re-resolved when the VM runs."
+        var info: [String] = []
+        if kept.contains(where: Self.isStopped) {
+            // An unbound profile is never re-resolved, so only promise that when it is bound.
+            info.append(draft.localRuntime == nil
+                ? "VM is stopped — kept the saved address."
+                : "VM is stopped — kept the saved address; it will be re-resolved when the VM runs.")
+        }
+        if kept.contains(where: { !Self.isStopped($0) }) {
+            info.append("Kept the saved address; the VM's private IP could not be detected.")
+        }
+        detectInfo = info.isEmpty ? nil : info.joined(separator: " ")
     }
 
     var groupedDetected: [ProfileEditorDetectedGroup] {
@@ -283,7 +303,7 @@ final class ProfileEditorModel {
         draft.localRuntime = Self.localRuntimeSource(detected)
         prefillIdentity(detected)
         let volatile = detected.volatileForward ?? false
-        let kept = Self.keptHost(detected, in: draft.hosts)
+        let kept = Self.keptHost(detected, in: draft.hosts, previousSource: previousSource)
         let newHost = kept ?? Self.editorHost(detected)
         let hosts = draft.hosts
         if let i = hosts.firstIndex(where: {
@@ -304,7 +324,8 @@ final class ProfileEditorModel {
             draft.localRuntime = nil
         }
         applyKubeconfigIfPresent(detected)
-        reportVolatile(missing: volatile && kept == nil ? [detected.hostName] : [], kept: kept != nil)
+        reportVolatile(missing: volatile && kept == nil ? [detected.hostName] : [],
+                       kept: kept == nil ? [] : [detected])
         detectedHosts = nil
     }
 
@@ -312,16 +333,24 @@ final class ProfileEditorModel {
         guard let first = items.first else { return }
         // Bind the profile to a runtime only when every host comes from that same runtime.
         let source = Self.localRuntimeSource(first)
+        let previousSource = draft.localRuntime
         draft.localRuntime = items.allSatisfy { Self.localRuntimeSource($0) == source } ? source : nil
         prefillIdentity(first)
         let saved = draft.hosts
-        draft.hosts = items.map { Self.keptHost($0, in: saved) ?? Self.editorHost($0) }
+        var kept: [DiscoveredLocalHost] = []
+        var missing: [String] = []
+        draft.hosts = items.map { item in
+            if let host = Self.keptHost(item, in: saved, previousSource: previousSource) {
+                kept.append(item)
+                return host
+            }
+            if item.volatileForward ?? false { missing.append(item.hostName) }
+            return Self.editorHost(item)
+        }
         let master = items.first { !($0.kubeContext ?? "").isEmpty }
             ?? items.first { Self.isControlPlaneName($0.hostName) } ?? first
         applyKubeconfigIfPresent(master)
-        let volatileItems = items.filter { $0.volatileForward ?? false }
-        let missing = volatileItems.filter { Self.keptHost($0, in: saved) == nil }.map(\.hostName)
-        reportVolatile(missing: missing, kept: missing.count < volatileItems.count)
+        reportVolatile(missing: missing, kept: kept)
         detectedHosts = nil
     }
 

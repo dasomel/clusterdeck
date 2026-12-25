@@ -309,13 +309,11 @@ async fn fill_from_project(
 
     // D3 / Item 7: Fallback IP from local_runtime Vagrant static IP or ssh-config
     if m.ips.is_empty() {
-        let pdir = project_dir.to_path_buf();
-        let mname = entry.name.clone();
-        let (static_ip, _) = tokio::task::spawn_blocking(move || {
-            crate::services::local_runtime::find_static_vagrant_info(&pdir, &mname)
-        })
-        .await
-        .unwrap_or((None, false));
+        let (static_ip, _) = crate::services::local_runtime::static_vagrant_info_blocking(
+            &project_dir.to_string_lossy(),
+            &entry.name,
+        )
+        .await;
 
         if let Some(ip) = static_ip {
             m.ips.push(ip);
