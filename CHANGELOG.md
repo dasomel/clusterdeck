@@ -6,10 +6,15 @@ The format follows the principles of Keep a Changelog and uses semantic versioni
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-27
+
+First stable release. It contains everything in 1.0.0-rc.1 (below) plus the changes listed here; there is no separate 1.0.0 build. Requires macOS 14 or later.
+
 ### Changed
 
 - When SSH times out with no output and the profile's key lives in `~/Documents`, `~/Desktop` or `~/Downloads`, Connect now says macOS may be waiting for the Files & Folders permission, instead of only suggesting the VM is hung.
 - `scripts/build-app.sh` signs with `CLUSTERDECK_SIGN_IDENTITY` when set, so local rebuilds keep macOS privacy grants; releases remain ad-hoc signed.
+- Dependencies: tokio 1.54.2, chrono 0.4.46, serde_json 1.0.157, sha2 0.11.3 (patch updates, supersedes #195, #196, #197, #202).
 
 ## [1.0.0-rc.1] - 2026-12-25
 
