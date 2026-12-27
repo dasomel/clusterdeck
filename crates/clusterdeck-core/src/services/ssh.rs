@@ -166,12 +166,18 @@ fn handshake_timeout_message(host: &Host, bastion: Option<&Bastion>) -> String {
 const TCC_PROTECTED_FOLDERS: [&str; 3] = ["Documents", "Desktop", "Downloads"];
 
 fn tcc_protected_folder(path: &str, home: &str) -> Option<&'static str> {
+    let home = home.trim_end_matches('/');
     let rest = match path.strip_prefix("~/") {
         Some(rest) => rest,
+        None if home.is_empty() => return None,
         None => path.strip_prefix(home)?.strip_prefix('/')?,
     };
-    let top = rest.split('/').next()?;
-    TCC_PROTECTED_FOLDERS.iter().copied().find(|f| *f == top)
+    let top = rest.split('/').find(|part| !part.is_empty())?;
+    // APFS is case-insensitive by default, so ~/documents is the same protected folder.
+    TCC_PROTECTED_FOLDERS
+        .iter()
+        .copied()
+        .find(|f| f.eq_ignore_ascii_case(top))
 }
 
 /// The message for a runner-enforced timeout (ssh printed nothing). Unlike an OpenSSH timeout
@@ -183,12 +189,19 @@ fn runner_timeout_message(host: &Host, bastion: Option<&Bastion>, home: &str) ->
         .chain(bastion.and_then(|b| b.identity_file.as_ref()))
         .find_map(|key| tcc_protected_folder(key, home));
     match folder {
-        Some(folder) => format!(
-            "SSH to {} timed out during the handshake — macOS may be waiting for you to allow \
-             ClusterDeck to read its key in ~/{folder} (System Settings › Privacy & Security › \
-             Files and Folders); otherwise the VM may be hung (high CPU), try restarting it",
-            host.name
-        ),
+        Some(folder) => {
+            let via = if bastion.is_some() {
+                " (or its bastion is unresponsive)"
+            } else {
+                ""
+            };
+            format!(
+                "SSH to {} timed out during the handshake — macOS may be waiting for you to allow \
+             ClusterDeck to read an SSH key in ~/{folder} (System Settings › Privacy & Security › \
+             Files & Folders); otherwise the VM may be hung (high CPU){via}, try restarting it",
+                host.name
+            )
+        }
         None => handshake_timeout_message(host, bastion),
     }
 }
@@ -1793,6 +1806,15 @@ Host key verification failed.
             tcc_protected_folder("~/Documents/key", ""),
             Some("Documents")
         );
+        assert_eq!(tcc_protected_folder("/Documents/key", ""), None);
+        assert_eq!(
+            tcc_protected_folder("/Users/dev/Documents/key", "/Users/dev/"),
+            Some("Documents")
+        );
+        assert_eq!(
+            tcc_protected_folder("~//documents/key", home),
+            Some("Documents")
+        );
     }
 
     #[test]
@@ -1801,7 +1823,8 @@ Host key verification failed.
         h.identity_file = Some("/Users/dev/Documents/vm/key".into());
         let message = runner_timeout_message(&h, None, "/Users/dev");
         assert!(message.contains("~/Documents"), "{message}");
-        assert!(message.contains("Files and Folders"), "{message}");
+        assert!(message.contains("Files & Folders"), "{message}");
+        assert!(!message.contains("bastion"), "{message}");
         // Still a no-answer error, so Connect skips the remaining SSH stages as before.
         assert!(is_no_answer_error(&message), "{message}");
     }
@@ -1817,6 +1840,10 @@ Host key verification failed.
         };
         let message = runner_timeout_message(&host(), Some(&bastion), "/Users/dev");
         assert!(message.contains("~/Desktop"), "{message}");
+        assert!(
+            message.contains("or its bastion is unresponsive"),
+            "{message}"
+        );
     }
 
     #[test]
