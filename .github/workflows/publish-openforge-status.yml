@@ -19,7 +19,7 @@ permissions:
   contents: read
 jobs:
   publish:
-    uses: dasomel/openforge/.github/workflows/publish-project-status.yml@b6ef7229bf5ca639cd9257956291c8a965af5802 # main 2026-12-23
+    uses: dasomel/openforge/.github/workflows/publish-project-status.yml@b5141b2f570c493ed74aa2033bdf1d953bb36a07 # main 2026-12-28
     with:
       project: clusterdeck
       repository: dasomel/clusterdeck
