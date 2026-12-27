@@ -68,10 +68,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-echo "[4/5] Ad-hoc signing"
 # Ad-hoc ("-") avoids the hard "app is damaged" Gatekeeper block on Apple Silicon; it does not
 # remove the standard unidentified-developer warning (no Developer ID certificate yet).
-codesign --force --deep --sign - "$APP"
+# D-SIGN: an ad-hoc signature changes with every build, so macOS privacy grants (Files and
+# Folders, Local Network) are asked again after each rebuild. For local testing, set
+# CLUSTERDECK_SIGN_IDENTITY to a stable code-signing identity from your login keychain
+# (`security find-identity -v -p codesigning`); grants then survive rebuilds. Releases stay
+# ad-hoc until a Developer ID exists. Escape hatch: unset the variable.
+SIGN_IDENTITY="${CLUSTERDECK_SIGN_IDENTITY:--}"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "[4/5] Ad-hoc signing"
+else
+  echo "[4/5] Signing with \"$SIGN_IDENTITY\""
+fi
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP"
 
 if [[ "$DMG" -eq 1 ]]; then
   OUT="$DIST/${APP_NAME}_${VERSION}_${DMG_ARCH}.dmg"

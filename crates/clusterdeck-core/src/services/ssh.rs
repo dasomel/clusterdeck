@@ -158,6 +158,54 @@ fn handshake_timeout_message(host: &Host, bastion: Option<&Bastion>) -> String {
     )
 }
 
+/// D-TCC: macOS asks the user before an app (and the ssh it spawns) opens a file in ~/Documents,
+/// ~/Desktop or ~/Downloads; until they answer, ssh blocks in open() on the key and the runner
+/// times out exactly like a hung VM. Reason: a fresh ad-hoc-signed build lost its grant and
+/// Connect said "the VM may be hung" for a healthy VM. Cost: a really hung VM whose key sits in
+/// such a folder gets the permission hint first. Escape hatch: keep keys outside these folders.
+const TCC_PROTECTED_FOLDERS: [&str; 3] = ["Documents", "Desktop", "Downloads"];
+
+fn tcc_protected_folder(path: &str, home: &str) -> Option<&'static str> {
+    let home = home.trim_end_matches('/');
+    let rest = match path.strip_prefix("~/") {
+        Some(rest) => rest,
+        None if home.is_empty() => return None,
+        None => path.strip_prefix(home)?.strip_prefix('/')?,
+    };
+    let top = rest.split('/').find(|part| !part.is_empty())?;
+    // APFS is case-insensitive by default, so ~/documents is the same protected folder.
+    TCC_PROTECTED_FOLDERS
+        .iter()
+        .copied()
+        .find(|f| f.eq_ignore_ascii_case(top))
+}
+
+/// The message for a runner-enforced timeout (ssh printed nothing). Unlike an OpenSSH timeout
+/// (`map_hung_output`), this can also mean ssh never got past reading its key (D-TCC).
+fn runner_timeout_message(host: &Host, bastion: Option<&Bastion>, home: &str) -> String {
+    let folder = host
+        .identity_file
+        .iter()
+        .chain(bastion.and_then(|b| b.identity_file.as_ref()))
+        .find_map(|key| tcc_protected_folder(key, home));
+    match folder {
+        Some(folder) => {
+            let via = if bastion.is_some() {
+                " (or its bastion is unresponsive)"
+            } else {
+                ""
+            };
+            format!(
+                "SSH to {} timed out during the handshake — macOS may be waiting for you to allow \
+             ClusterDeck to read an SSH key in ~/{folder} (System Settings › Privacy & Security › \
+             Files & Folders); otherwise the VM may be hung (high CPU){via}, try restarting it",
+                host.name
+            )
+        }
+        None => handshake_timeout_message(host, bastion),
+    }
+}
+
 /// OpenSSH's own wording for a stalled banner/kex or an unanswered keepalive. A plain TCP
 /// "Operation timed out" (host down) is deliberately not matched.
 fn is_hung_ssh_stderr(stderr: &str) -> bool {
@@ -408,7 +456,10 @@ pub async fn run_with_host_key_retry(
         DIRECT_SSH_TIMEOUT
     };
     match run_attempts(runner, bin, args, env, host, bastion, limit).await {
-        Err(e) if e == RUNNER_TIMEOUT_ERROR => Err(handshake_timeout_message(host, bastion)),
+        Err(e) if e == RUNNER_TIMEOUT_ERROR => {
+            let home = std::env::var("HOME").unwrap_or_default();
+            Err(runner_timeout_message(host, bastion, &home))
+        }
         result => map_hung_output(result, host, bastion),
     }
 }
@@ -1724,6 +1775,83 @@ Host key verification failed.
         assert!(!result.reachable);
         assert_eq!(result.detail, handshake_timeout_message(&host(), None));
         assert_eq!(started.elapsed(), DIRECT_SSH_TIMEOUT);
+    }
+
+    #[test]
+    fn tcc_protected_folder_matches_only_the_top_level_protected_folders() {
+        let home = "/Users/dev";
+        assert_eq!(
+            tcc_protected_folder("/Users/dev/Documents/vm/.vagrant/key", home),
+            Some("Documents")
+        );
+        assert_eq!(tcc_protected_folder("~/Desktop/key", home), Some("Desktop"));
+        assert_eq!(
+            tcc_protected_folder("~/Downloads/key", home),
+            Some("Downloads")
+        );
+        assert_eq!(
+            tcc_protected_folder("/Users/dev/.ssh/id_ed25519", home),
+            None
+        );
+        assert_eq!(
+            tcc_protected_folder("/Users/dev/src/Documents/key", home),
+            None
+        );
+        assert_eq!(
+            tcc_protected_folder("/Users/devx/Documents/key", home),
+            None
+        );
+        assert_eq!(tcc_protected_folder("/opt/Documents/key", home), None);
+        assert_eq!(
+            tcc_protected_folder("~/Documents/key", ""),
+            Some("Documents")
+        );
+        assert_eq!(tcc_protected_folder("/Documents/key", ""), None);
+        assert_eq!(
+            tcc_protected_folder("/Users/dev/Documents/key", "/Users/dev/"),
+            Some("Documents")
+        );
+        assert_eq!(
+            tcc_protected_folder("~//documents/key", home),
+            Some("Documents")
+        );
+    }
+
+    #[test]
+    fn runner_timeout_with_a_key_in_documents_names_the_macos_permission() {
+        let mut h = host();
+        h.identity_file = Some("/Users/dev/Documents/vm/key".into());
+        let message = runner_timeout_message(&h, None, "/Users/dev");
+        assert!(message.contains("~/Documents"), "{message}");
+        assert!(message.contains("Files & Folders"), "{message}");
+        assert!(!message.contains("bastion"), "{message}");
+        // Still a no-answer error, so Connect skips the remaining SSH stages as before.
+        assert!(is_no_answer_error(&message), "{message}");
+    }
+
+    #[test]
+    fn runner_timeout_checks_the_bastion_key_too() {
+        let bastion = Bastion {
+            name: "b".into(),
+            address: "198.51.100.1".into(),
+            port: 22,
+            user: "u".into(),
+            identity_file: Some("~/Desktop/jump".into()),
+        };
+        let message = runner_timeout_message(&host(), Some(&bastion), "/Users/dev");
+        assert!(message.contains("~/Desktop"), "{message}");
+        assert!(
+            message.contains("or its bastion is unresponsive"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn runner_timeout_without_a_protected_key_keeps_the_hung_vm_message() {
+        assert_eq!(
+            runner_timeout_message(&host(), None, "/Users/dev"),
+            handshake_timeout_message(&host(), None)
+        );
     }
 
     #[tokio::test(start_paused = true)]

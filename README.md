@@ -150,6 +150,8 @@ make dev        # build ClusterDeck.app and launch it
 make release    # ad-hoc signed .app and .dmg in dist-app/
 ```
 
+An ad-hoc signature changes with every build, so macOS asks for privacy permissions (for example, access to a key in `~/Documents`) again after each rebuild. To keep those grants across local rebuilds, sign with a stable identity from your keychain: `CLUSTERDECK_SIGN_IDENTITY="<name>" make dev` (list identities with `security find-identity -v -p codesigning`).
+
 Validation (the local gate; CI runs the same stages):
 
 ```bash
