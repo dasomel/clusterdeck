@@ -154,6 +154,8 @@ make dev        # ClusterDeck.app 빌드 후 실행
 make release    # dist-app/ 에 ad-hoc 서명된 .app 및 .dmg 생성
 ```
 
+ad-hoc 서명은 빌드마다 바뀌므로, 다시 빌드할 때마다 macOS가 개인정보 보호 권한(예: `~/Documents`에 있는 키 접근)을 다시 묻습니다. 로컬에서 다시 빌드해도 권한을 유지하려면 키체인에 있는 고정 서명 ID로 서명하세요: `CLUSTERDECK_SIGN_IDENTITY="<이름>" make dev` (`security find-identity -v -p codesigning`으로 목록 확인).
+
 검증(로컬 게이트이며 CI도 같은 단계를 실행합니다):
 
 ```bash
